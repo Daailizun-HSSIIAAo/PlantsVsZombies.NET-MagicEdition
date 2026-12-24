@@ -23,7 +23,7 @@ namespace MagicEdition
 
 		public static void OnModLoaded(ModInfo theInfo)
 		{
-			string dir = ResolveModDirectory();
+			string dir = ResolveModDirectory(theInfo);
 			bool verify = IsHeadlessVerify;
 			if (verify)
 			{
@@ -49,6 +49,22 @@ namespace MagicEdition
 
 		private static string ResolveModDirectory()
 		{
+			return ResolveModDirectory(null);
+		}
+
+		private static string ResolveModDirectory(ModInfo theInfo)
+		{
+			// Android 上 MOD 由字节流加载，Assembly.Location 为空；优先采用加载器给出的实际 MOD 目录。
+			if (theInfo != null && !string.IsNullOrEmpty(theInfo.Directory) && Directory.Exists(theInfo.Directory))
+			{
+				return theInfo.Directory;
+			}
+			try
+			{
+				string guardDir = ModLoader.GetModDirectory("magic_edition");
+				if (!string.IsNullOrEmpty(guardDir) && File.Exists(Path.Combine(guardDir, "spells.json"))) return guardDir;
+			}
+			catch { }
 			try
 			{
 				string loc = typeof(MagicMod).Assembly.Location;
