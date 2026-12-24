@@ -1,0 +1,267 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using MagicEdition.Spells;
+using Newtonsoft.Json;
+
+namespace MagicEdition.Gameplay
+{
+	/// <summary>魔法版进度：击杀/通关/施法统计驱动各法术自定义解锁；选择模式保存带入关卡的战斗法术配置；持久资源镜像。</summary>
+	public sealed class MagicProfile
+	{
+		public int Version = 2;
+		/// <summary>选择模式带入关卡的战斗法术 Id（最多 MaxBattleSpells 个）。</summary>
+		public List<string> BattleLoadout = new List<string>();
+		public Dictionary<string, int> PersistentResources = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+		public int HighestClearedLevel;
+		public int ZombiesKilled;
+		public int Wins;
+		public int TotalCasts;
+		/// <summary>非玩家可用的法术：在游戏内遇到并被使用后自动解锁的 Id 集合（不可通过配置解锁条件）。</summary>
+		public List<string> EncounteredSpells = new List<string>();
+
+		public MagicUnlockContext UnlockContext
+		{
+			get
+			{
+				return new MagicUnlockContext { HighestClearedLevel = this.HighestClearedLevel, ZombiesKilled = this.ZombiesKilled, Wins = this.Wins, TotalCasts = this.TotalCasts, LoadoutCount = this.BattleLoadout != null ? this.BattleLoadout.Count : 0 };
+			}
+		}
+		public bool IsUnlocked(SpellDefinition def)
+		{
+			if (def == null) return false;
+			if (!def.IsUsableBy(SpellUsageFlags.Player)) return this.EncounteredSpells != null && this.EncounteredSpells.Contains(def.Id, StringComparer.OrdinalIgnoreCase);
+			if (def.UnlockCondition == null) return def.StartsUnlocked || def.HiddenFromBook;
+			return def.UnlockCondition.IsMet(this.UnlockContext);
+		}
+		public string UnlockProgress(SpellDefinition def)
+		{
+			if (def == null) return string.Empty;
+			if (!def.IsUsableBy(SpellUsageFlags.Player)) return this.IsUnlocked(def) ? "已在游戏内遇到并使用，自动解锁" : "尚未在游戏内遇到";
+			if (def.UnlockCondition == null) return def.StartsUnlocked ? "已解锁" : "未解锁";
+			return def.UnlockCondition.ProgressText(this.UnlockContext);
+		}
+		public bool IsInLoadout(SpellDefinition def) { return def != null && this.BattleLoadout != null && this.BattleLoadout.Contains(def.Id, StringComparer.OrdinalIgnoreCase); }
+		public bool IsEquipped(SpellDefinition def) { return this.IsInLoadout(def); }
+	}
+
+	/// <summary>进度存档读写：%MyDocuments%/userdata/magic_edition_profile.json（失败回退执行目录）；原子写、坏档安全降级、容量限制。</summary>
+	public static class MagicProfileStore
+	{
+		private static readonly object sGate = new object();
+		private static MagicProfile sCurrent;
+		public static string OverridePath = string.Empty;
+		public const int MaxBattleSpells = 6;
+		public const int MaxProfileBytes = 256 * 1024;
+		private static readonly string[] PreferredDefault = { "magic_edition:fireball", "magic_edition:poison_mist", "magic_edition:ice_wall", "magic_edition:frost_nova", "magic_edition:sun_rain", "magic_edition:blood_sacrifice" };
+
+		private static string DefaultPath()
+		{
+			if (!string.IsNullOrEmpty(OverridePath)) return OverridePath;
+			try
+			{
+				string docs = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+				if (!string.IsNullOrEmpty(docs)) return Path.Combine(docs, "userdata", "magic_edition_profile.json");
+			}
+			catch { }
+			return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "userdata", "magic_edition_profile.json");
+		}
+		public static string PathInUse { get { return DefaultPath(); } }
+		public static MagicProfile Current { get { lock (sGate) { if (sCurrent == null) sCurrent = LoadCore(); return sCurrent; } } }
+
+		public static MagicProfile Reload(string overridePath = null)
+		{
+			lock (sGate) { if (overridePath != null) OverridePath = overridePath; sCurrent = LoadCore(); return sCurrent; }
+		}
+		/// <summary>测试用：独立文件路径，不触碰玩家真实进度。</summary>
+		public static MagicProfile UsePathForTests(string path)
+		{
+			lock (sGate)
+			{
+				OverridePath = path;
+				try { if (File.Exists(path)) File.Delete(path); } catch { }
+				sCurrent = CreateDefault();
+				return sCurrent;
+			}
+		}
+		public static void ResetForTests() { lock (sGate) { sCurrent = null; OverridePath = string.Empty; } }
+
+		private static MagicProfile LoadCore()
+		{
+			string path = DefaultPath();
+			try
+			{
+				if (File.Exists(path))
+				{
+					FileInfo fi = new FileInfo(path);
+					if (fi.Length > 0 && fi.Length <= MaxProfileBytes)
+					{
+						MagicProfile p = JsonConvert.DeserializeObject<MagicProfile>(File.ReadAllText(path));
+						if (p != null) { Normalize(p); return p; }
+					}
+				}
+			}
+			catch (Exception ex) { SpellLogger.Warn("profile load failed, using defaults: " + ex.Message); }
+			return CreateDefault();
+		}
+
+		private static MagicProfile CreateDefault()
+		{
+			MagicProfile p = new MagicProfile();
+			Normalize(p);
+			return p;
+		}
+
+		private static void FillDefaultLoadout(MagicProfile p)
+		{
+			p.BattleLoadout = new List<string>();
+			foreach (string id in PreferredDefault)
+			{
+				SpellDefinition d = MagicSpellCatalog.Get(id);
+				if (d == null || d.HiddenFromBook || !d.IsUsableBy(SpellUsageFlags.Player) || !p.IsUnlocked(d) || p.BattleLoadout.Count >= MaxBattleSpells) continue;
+				p.BattleLoadout.Add(d.Id);
+			}
+			if (p.BattleLoadout.Count < MaxBattleSpells)
+				foreach (SpellDefinition d in MagicSpellCatalog.All())
+				{
+					if (d.HiddenFromBook || !d.IsUsableBy(SpellUsageFlags.Player) || !p.IsUnlocked(d) || p.BattleLoadout.Count >= MaxBattleSpells) continue;
+					if (!p.BattleLoadout.Contains(d.Id, StringComparer.OrdinalIgnoreCase)) p.BattleLoadout.Add(d.Id);
+				}
+		}
+
+		private static void Normalize(MagicProfile p)
+		{
+			if (p.PersistentResources == null) p.PersistentResources = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+			if (p.HighestClearedLevel < 0) p.HighestClearedLevel = 0;
+			if (p.ZombiesKilled < 0) p.ZombiesKilled = 0;
+			if (p.Wins < 0) p.Wins = 0;
+			if (p.TotalCasts < 0) p.TotalCasts = 0;
+			if (p.EncounteredSpells == null) p.EncounteredSpells = new List<string>();
+			else
+			{
+				List<string> seen = new List<string>();
+				foreach (string id in p.EncounteredSpells)
+				{
+					SpellDefinition ed = MagicSpellCatalog.Get(id);
+					if (ed == null || ed.IsUsableBy(SpellUsageFlags.Player) || seen.Contains(ed.Id, StringComparer.OrdinalIgnoreCase)) continue;
+					seen.Add(ed.Id);
+				}
+				p.EncounteredSpells = seen;
+			}
+			bool hadLoadout = p.BattleLoadout != null && p.BattleLoadout.Count > 0;
+			if (!hadLoadout) { FillDefaultLoadout(p); return; }
+			List<string> clean = new List<string>();
+			foreach (string id in p.BattleLoadout)
+			{
+				SpellDefinition d = MagicSpellCatalog.Get(id);
+				if (d == null || d.HiddenFromBook || !d.IsUsableBy(SpellUsageFlags.Player) || !p.IsUnlocked(d) || clean.Contains(d.Id, StringComparer.OrdinalIgnoreCase)) continue;
+				if (clean.Count >= MaxBattleSpells) break;
+				clean.Add(d.Id);
+			}
+			p.BattleLoadout = clean;
+		}
+
+		public static bool Save()
+		{
+			lock (sGate)
+			{
+				if (sCurrent == null) return false;
+				try
+				{
+					Normalize(sCurrent);
+					string path = DefaultPath();
+					string dir = Path.GetDirectoryName(path); if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+					string json = JsonConvert.SerializeObject(sCurrent, Formatting.Indented);
+					if (System.Text.Encoding.UTF8.GetByteCount(json) > MaxProfileBytes) { SpellLogger.Warn("profile too large, save skipped"); return false; }
+					string tmp = path + ".tmp";
+					File.WriteAllText(tmp, json, new System.Text.UTF8Encoding(false));
+					if (File.Exists(path)) File.Replace(tmp, path, null); else File.Move(tmp, path);
+					return true;
+				}
+				catch (Exception ex)
+				{
+					try { string path = DefaultPath(); string tmp = path + ".tmp"; if (File.Exists(tmp)) { File.Copy(tmp, path, true); File.Delete(tmp); return true; } } catch { }
+					SpellLogger.Warn("profile save failed: " + ex.Message);
+					return false;
+				}
+			}
+		}
+
+		public static bool IsUnlocked(SpellDefinition def) { return Current.IsUnlocked(def); }
+		public static bool IsInLoadout(SpellDefinition def) { return Current.IsInLoadout(def); }
+		public static bool IsEquipped(SpellDefinition def) { return Current.IsInLoadout(def); }
+		public static string UnlockProgress(SpellDefinition def) { return Current.UnlockProgress(def); }
+
+		/// <summary>选择模式：把已解锁法术加入/移出本关战斗配置；达到上限或未解锁返回 false 并给出原因。</summary>
+		public static bool TryToggleLoadout(SpellDefinition def, out string theReason)
+		{
+			theReason = string.Empty;
+			if (def == null || def.HiddenFromBook) { theReason = "该法术不能选入关卡"; return false; }
+			if (!def.IsUsableBy(SpellUsageFlags.Player)) { theReason = "该法术仅供" + SpellUsageText.Describe(def.UsableBy) + "使用，玩家不可选入"; return false; }
+			MagicProfile p = Current;
+			if (!p.IsUnlocked(def)) { theReason = "尚未解锁：" + p.UnlockProgress(def); return false; }
+			if (p.IsInLoadout(def)) { p.BattleLoadout.RemoveAll(id => string.Equals(id, def.Id, StringComparison.OrdinalIgnoreCase)); Save(); return true; }
+			if (p.BattleLoadout.Count >= MaxBattleSpells) { theReason = "最多只能带入 " + MaxBattleSpells + " 个法术，请先取消一个"; return false; }
+			p.BattleLoadout.Add(def.Id); Save(); return true;
+		}
+
+		public static void RecordZombieKilled()
+		{
+			MagicProfile p = Current;
+			p.ZombiesKilled = Math.Min(999999, p.ZombiesKilled + 1);
+			if (p.ZombiesKilled % 5 == 0) Save();
+		}
+		public static void RecordWin(int theLevel) { RecordWinWithUnlocks(theLevel); }
+		/// <summary>记录通关并返回本次通关新解锁的可见玩家法术（用于关卡菜单下方“已解锁...”提示）。</summary>
+		public static List<SpellDefinition> RecordWinWithUnlocks(int theLevel)
+		{
+			MagicProfile p = Current;
+			List<string> lockedBefore = new List<string>();
+			foreach (SpellDefinition d in MagicSpellCatalog.All())
+				if (d != null && !d.HiddenFromBook && d.IsUsableBy(SpellUsageFlags.Player) && !p.IsUnlocked(d)) lockedBefore.Add(d.Id);
+			p.Wins = Math.Min(999999, p.Wins + 1);
+			if (theLevel > p.HighestClearedLevel) p.HighestClearedLevel = Math.Min(9999, theLevel);
+			Save();
+			List<SpellDefinition> unlocked = new List<SpellDefinition>();
+			foreach (string id in lockedBefore)
+			{
+				SpellDefinition d = MagicSpellCatalog.Get(id);
+				if (d != null && p.IsUnlocked(d)) unlocked.Add(d);
+			}
+			return unlocked;
+		}
+		public static void OnCastSucceeded(SpellDefinition def)
+		{
+			if (def == null) return;
+			MagicProfile p = Current;
+			if (!def.IsUsableBy(SpellUsageFlags.Player))
+			{
+				if (p.EncounteredSpells == null) p.EncounteredSpells = new List<string>();
+				if (!p.EncounteredSpells.Contains(def.Id, StringComparer.OrdinalIgnoreCase)) { p.EncounteredSpells.Add(def.Id); Save(); }
+				return;
+			}
+			if (def.HiddenFromBook) return;
+			p.TotalCasts = Math.Min(9999999, p.TotalCasts + 1);
+			Save();
+		}
+		public static void SyncPersistentResources(object theBoard)
+		{
+			if (theBoard == null) return;
+			MagicProfile p = Current;
+			foreach (ModResourceDefinition d in ResourceRegistry.Definitions)
+				if (d.PersistAcrossLevels) p.PersistentResources[d.Id] = ResourceRegistry.Get(theBoard, d.Id);
+		}
+		public static void ApplyPersistentResources(object theBoard)
+		{
+			if (theBoard == null) return;
+			MagicProfile p = Current;
+			foreach (ModResourceDefinition d in ResourceRegistry.Definitions)
+			{
+				if (!d.PersistAcrossLevels) continue;
+				int v; if (!p.PersistentResources.TryGetValue(d.Id, out v)) v = d.InitialValue;
+				ResourceRegistry.RestoreValue(theBoard, d.Id, v);
+			}
+		}
+	}
+}

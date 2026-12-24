@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>netcoreapp3.1</TargetFramework>
+    <AssemblyName>MagicEdition</AssemblyName>
+    <RootNamespace>MagicEdition</RootNamespace>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <LangVersion>latest</LangVersion>
+    <Nullable>disable</Nullable>
+    <Deterministic>true</Deterministic>
+    <NoWarn>$(NoWarn);NETSDK1138</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- 宿主程序集：由 install.ps1 从已安装的 PlantsVsZombies.NET 复制到 refs/LAWN.dll。
+         不随本仓库提交，也不复制到构建输出（运行时由宿主 LAWN.exe 提供）。 -->
+    <Reference Include="LAWN">
+      <HintPath>refs\LAWN.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.1" ExcludeAssets="runtime" />
+    <PackageReference Include="Lib.Harmony" Version="2.4.3" ExcludeAssets="runtime" />
+  </ItemGroup>
+  <ItemGroup>
+    <Content Include="spells.json" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="loc.json" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="mod.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>

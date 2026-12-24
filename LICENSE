@@ -1,0 +1,32 @@
+MIT License
+
+Copyright (c) 2026 Magic Edition Mod contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+---
+
+第三方依赖与归属说明：
+
+- 本 MOD 编译期引用宿主 `LAWN.dll`（PlantsVsZombies.NET，MIT License，
+  Copyright (c) 2021 MnJS）。宿主程序集不随本仓库分发，运行时由宿主提供。
+- 本 MOD 使用 NuGet 包 `Newtonsoft.Json` 与 `Lib.Harmony`，各自遵循其原许可证。
+- 本仓库 `art/images/ice_wall.png` 为本 MOD 自绘贴图；不包含 Plants vs. Zombies
+  原版游戏贴图、音频或其他受版权保护的素材，请勿将宿主目录中的 `Assets.zip`
+  或原版素材提交到本仓库。

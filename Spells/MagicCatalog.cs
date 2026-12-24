@@ -1,0 +1,134 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using Lawn.Modding;
+using Newtonsoft.Json.Linq;
+using MagicEdition.Gameplay;
+
+namespace MagicEdition.Spells
+{
+	/// <summary>法术定义注册表（按 Id 查询，允许本地短 Id；Owner 归属 + 卸载清理）。</summary>
+	public static class MagicSpellCatalog
+	{
+		private static readonly object sGate = new object();
+		private static readonly Dictionary<string, SpellDefinition> sDefs = new Dictionary<string, SpellDefinition>(StringComparer.OrdinalIgnoreCase);
+
+		public static SpellDefinition Register(SpellDefinition theDefinition)
+		{
+			if (theDefinition == null || string.IsNullOrWhiteSpace(theDefinition.Id)) throw new ArgumentException("SpellDefinition and Id are required.");
+			string owner = string.IsNullOrEmpty(theDefinition.OwnerId) ? ModContext.ResolveOwner(Assembly.GetCallingAssembly()).Id : theDefinition.OwnerId;
+			if (string.IsNullOrEmpty(owner) || owner == "unknown") owner = "magic_edition";
+			string id = theDefinition.Id.Trim();
+			if (id.IndexOf(':') < 0) id = owner + ":" + id;
+			theDefinition.Id = id; theDefinition.OwnerId = owner; theDefinition.IsActive = true;
+			// 僵尸绑定一律被动；非玩家可用法术不允许配置解锁条件（只能游戏中遇到并使用后自动解锁）。
+			if (theDefinition.IsZombieBound) theDefinition.Activation = SpellActivationMode.Passive;
+			if (!theDefinition.IsUsableBy(SpellUsageFlags.Player)) { theDefinition.UnlockCondition = null; theDefinition.StartsUnlocked = false; theDefinition.UnlockHint = "在游戏内遇到并使用该法术后自动解锁"; }
+			lock (sGate)
+			{
+				SpellDefinition existing;
+				if (sDefs.TryGetValue(id, out existing) && existing != null && !string.Equals(existing.OwnerId, owner, StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("Spell Id collision: " + id);
+				sDefs[id] = theDefinition;
+			}
+			return theDefinition;
+		}
+
+		public static SpellDefinition Get(string theId)
+		{
+			if (string.IsNullOrWhiteSpace(theId)) return null;
+			string key = theId.Trim();
+			lock (sGate)
+			{
+				SpellDefinition d;
+				if (sDefs.TryGetValue(key, out d) && d != null && d.IsActive) return d;
+				foreach (KeyValuePair<string, SpellDefinition> kv in sDefs)
+					if (kv.Value != null && kv.Value.IsActive && (string.Equals(kv.Key, key, StringComparison.OrdinalIgnoreCase) || kv.Key.EndsWith(":" + key, StringComparison.OrdinalIgnoreCase))) return kv.Value;
+				return null;
+			}
+		}
+		public static SpellDefinition[] All() { lock (sGate) return sDefs.Values.Where(d => d != null && d.IsActive).OrderBy(d => d.Id).ToArray(); }
+		public static int RemoveByOwner(string ownerId) { if (string.IsNullOrEmpty(ownerId)) return 0; lock (sGate) { List<string> keys = sDefs.Where(kv => string.Equals(kv.Value.OwnerId, ownerId, StringComparison.OrdinalIgnoreCase)).Select(kv => kv.Key).ToList(); foreach (string k in keys) sDefs.Remove(k); return keys.Count; } }
+		public static bool Unregister(string theId) { if (string.IsNullOrWhiteSpace(theId)) return false; lock (sGate) { string key = theId.Trim(); foreach (string k in sDefs.Keys.Where(k => string.Equals(k, key, StringComparison.OrdinalIgnoreCase)).ToList()) { sDefs.Remove(k); return true; } return false; } }
+		public static int Clear() { lock (sGate) { int n = sDefs.Count; sDefs.Clear(); return n; } }
+	}
+
+	public static class MagicLoc
+	{
+		private static readonly Dictionary<string, string> sMap = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+		/// <summary>各内容归属自己的本地化表：同名键互不覆盖；查找先归属表，再回退内置全局表。</summary>
+		private static readonly Dictionary<string, Dictionary<string, string>> sOwnerMaps = new Dictionary<string, Dictionary<string, string>>(StringComparer.OrdinalIgnoreCase);
+		public static void Load(string filePath)
+		{
+			if (string.IsNullOrEmpty(filePath) || !File.Exists(filePath)) return;
+			try
+			{
+				JObject o = JObject.Parse(File.ReadAllText(filePath));
+				lock (sMap) { sMap.Clear(); foreach (JProperty p in o.Properties()) sMap[p.Name] = p.Value != null ? p.Value.ToString() : string.Empty; }
+			}
+			catch (Exception ex) { SpellLogger.Warn("loc.json load failed: " + ex.Message); }
+		}
+		/// <summary>加载第三方 MOD 专属本地化（独立命名空间）；ownerId 为空等同于全局内置表。</summary>
+		public static int LoadForOwner(string filePath, string ownerId)
+		{
+			if (string.IsNullOrEmpty(filePath) || !File.Exists(filePath)) return 0;
+			try
+			{
+				JObject o = JObject.Parse(File.ReadAllText(filePath));
+				return LoadTableForOwner(o, ownerId);
+			}
+			catch (Exception ex) { SpellLogger.Warn("owner loc.json load failed: " + ex.Message); return 0; }
+		}
+		/// <summary>合并 JSON 根 "locale" / 外部表到归属命名空间（支持直接键值或 {"zh_cn":{...}} 语言分组）。</summary>
+		public static int LoadTableForOwner(JObject table, string ownerId)
+		{
+			if (table == null) return 0;
+			string owner = string.IsNullOrWhiteSpace(ownerId) ? MagicContent.Owner : ownerId.Trim();
+			int count = 0;
+			foreach (JProperty p in table.Properties())
+			{
+				JObject nested = p.Value as JObject; // 语言分组：zh_cn/zh/zh-cn
+				if (nested != null)
+				{
+					bool looksLikeLang = p.Name.Equals("zh", StringComparison.OrdinalIgnoreCase) || p.Name.StartsWith("zh_", StringComparison.OrdinalIgnoreCase) || p.Name.StartsWith("zh-", StringComparison.OrdinalIgnoreCase) || p.Name.Equals("en", StringComparison.OrdinalIgnoreCase) || p.Name.StartsWith("en_", StringComparison.OrdinalIgnoreCase);
+					if (looksLikeLang) count += LoadTableForOwner(nested, owner);
+					else count += MergeEntries(owner, nested);
+					continue;
+				}
+				count += MergeEntries(owner, new JObject(new JProperty(p.Name, p.Value)));
+			}
+			return count;
+		}
+		private static int MergeEntries(string owner, JObject entries)
+		{
+			if (entries == null) return 0;
+			int n = 0;
+			lock (sOwnerMaps)
+			{
+				Dictionary<string, string> map;
+				if (!sOwnerMaps.TryGetValue(owner, out map)) { map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase); sOwnerMaps[owner] = map; }
+				foreach (JProperty p in entries.Properties()) { map[p.Name] = p.Value != null ? p.Value.ToString() : string.Empty; n++; }
+			}
+			return n;
+		}
+		/// <summary>移除某归属的本地化表（MOD 卸载/热重载）。内置 magic_edition 全局表保留。</summary>
+		public static int RemoveOwner(string ownerId) { if (string.IsNullOrWhiteSpace(ownerId) || string.Equals(ownerId, MagicContent.Owner, StringComparison.OrdinalIgnoreCase)) return 0; lock (sOwnerMaps) { Dictionary<string, string> m; return sOwnerMaps.TryGetValue(ownerId, out m) && sOwnerMaps.Remove(ownerId) ? m.Count : 0; } }
+		public static int OwnerCount(string ownerId) { lock (sOwnerMaps) { Dictionary<string, string> m; return !string.IsNullOrWhiteSpace(ownerId) && sOwnerMaps.TryGetValue(ownerId, out m) ? m.Count : 0; } }
+		public static string Get(string keyOrText, string fallback = null) { return Get(keyOrText, fallback, null); }
+		public static string Get(string keyOrText, string fallback, string ownerId)
+		{
+			if (string.IsNullOrEmpty(keyOrText)) return fallback ?? string.Empty;
+			if (!string.IsNullOrWhiteSpace(ownerId))
+			{
+				lock (sOwnerMaps) { Dictionary<string, string> m; string ov; if (sOwnerMaps.TryGetValue(ownerId, out m) && m.TryGetValue(keyOrText, out ov)) return ov; }
+				// 也支持带归属前缀的全键：owner:key。
+				string prefixed = ownerId + ":" + keyOrText;
+				lock (sOwnerMaps) { Dictionary<string, string> m; string ov; if (sOwnerMaps.TryGetValue(ownerId, out m) && m.TryGetValue(prefixed, out ov)) return ov; }
+			}
+			lock (sMap) { string v; if (sMap.TryGetValue(keyOrText, out v)) return v; }
+			return fallback ?? keyOrText;
+		}
+		public static int Count { get { lock (sMap) return sMap.Count; } }
+	}
+}

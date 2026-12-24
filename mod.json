@@ -1,0 +1,10 @@
+{
+  "id": "magic_edition",
+  "name": "魔法版 · 法术系统",
+  "version": "1.0.0",
+  "assembly": "MagicEdition.dll",
+  "order": 40,
+  "author": "魔法版本地开发",
+  "dependencies": [],
+  "description": "PVZ 魔法版：完整法术系统 Mod（定义/实例、四轴施法谱系、无对象场地交互、查询语言、效果图、JSON 数据驱动、资源/属性公式、拦截器、元素反应、自动施法/AI策略、卡组/解锁/升级、图鉴与法术书 UI）。配套通用引擎存档 v4：ModStatus 实例、自定义格位物品/金币及其实体 KV、格位属性、生效地图。按 B 打开法术书；实战中解锁并装备法术，拖拽或点击施放。"
+}

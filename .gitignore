@@ -1,0 +1,16 @@
+# 构建产物
+bin/
+obj/
+.vs/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+
+# 宿主编译引用（运行 install.ps1 时从 PlantsVsZombies.NET 自动复制，不随仓库提交）
+refs/LAWN.dll
+
+# 宿主自带素材与日志（切勿提交原版 PVZ 贴图/音频/Assets.zip）
+Assets.zip
+*.log
+*.tmp
