@@ -30,10 +30,10 @@ namespace MagicEdition.Gameplay
 			if (sBound) return;
 			sBound = true;
 			ModEvents.UpdateFrame += OnUpdateFrame;
-			ModEvents.LevelStarted += OnLevelStarted;
-			ModEvents.LevelLoaded += OnLevelLoaded;
-			ModEvents.LevelWon += OnLevelWon;
-			ModEvents.LevelLost += OnLevelLost;
+			ModLevelEventApi.LevelStarted += OnLevelStarted;
+			ModLevelEventApi.LevelLoaded += OnLevelLoaded;
+			ModLevelEventApi.LevelWon += OnLevelWon;
+			ModLevelEventApi.LevelLost += OnLevelLost;
 			SpellSystem.SpellCastCompleted += OnSpellCastCompleted;
 			SpellSystem.SpellEffectApplied += OnSpellEffectApplied;
 			SpellSystem.ObstaclePlaced += OnObstaclePlaced;
@@ -41,13 +41,13 @@ namespace MagicEdition.Gameplay
 			ModZombieDamageApi.ZombieTakingDamage += OnZombieTakingDamage;
 			ModPlantDamageApi.PlantTakingDamage += OnPlantTakingDamage;
 			ModEvents.ModUnloading += OnAnyModUnloading;
-			ModEvents.ZombieDied += OnZombieDied;
-			ModEvents.PlantDied += OnPlantDied;
-			ModEvents.PlantAdded += OnPlantSpawned;
-			ModEvents.ZombieAdded += OnZombieSpawned;
-			ModEvents.ProjectileHit += OnProjectileHit;
-			ModEvents.PlantProducedSun += OnPlantProducedSun;
-			ModEvents.PlantRemoved += OnPlantRemoved;
+			ModLevelEventApi.ZombieDied += OnZombieDied;
+			ModLevelEventApi.PlantDied += OnPlantDied;
+			ModLevelEventApi.PlantAdded += OnPlantSpawned;
+			ModLevelEventApi.ZombieAdded += OnZombieSpawned;
+			ModLevelEventApi.ProjectileHit += OnProjectileHit;
+			ModLevelEventApi.PlantProducedSun += OnPlantProducedSun;
+			ModLevelEventApi.PlantRemoved += OnPlantRemoved;
 		}
 
 		public static void UnbindEvents()
@@ -57,10 +57,10 @@ namespace MagicEdition.Gameplay
 			try
 			{
 				ModEvents.UpdateFrame -= OnUpdateFrame;
-				ModEvents.LevelStarted -= OnLevelStarted;
-				ModEvents.LevelLoaded -= OnLevelLoaded;
-				ModEvents.LevelWon -= OnLevelWon;
-				ModEvents.LevelLost -= OnLevelLost;
+				ModLevelEventApi.LevelStarted -= OnLevelStarted;
+				ModLevelEventApi.LevelLoaded -= OnLevelLoaded;
+				ModLevelEventApi.LevelWon -= OnLevelWon;
+				ModLevelEventApi.LevelLost -= OnLevelLost;
 				SpellSystem.SpellCastCompleted -= OnSpellCastCompleted;
 				SpellSystem.SpellEffectApplied -= OnSpellEffectApplied;
 				SpellSystem.ObstaclePlaced -= OnObstaclePlaced;
@@ -68,13 +68,13 @@ namespace MagicEdition.Gameplay
 				ModZombieDamageApi.ZombieTakingDamage -= OnZombieTakingDamage;
 				ModPlantDamageApi.PlantTakingDamage -= OnPlantTakingDamage;
 				ModEvents.ModUnloading -= OnAnyModUnloading;
-				ModEvents.ZombieDied -= OnZombieDied;
-				ModEvents.PlantDied -= OnPlantDied;
-				ModEvents.PlantAdded -= OnPlantSpawned;
-				ModEvents.ZombieAdded -= OnZombieSpawned;
-				ModEvents.ProjectileHit -= OnProjectileHit;
-				ModEvents.PlantProducedSun -= OnPlantProducedSun;
-				ModEvents.PlantRemoved -= OnPlantRemoved;
+				ModLevelEventApi.ZombieDied -= OnZombieDied;
+				ModLevelEventApi.PlantDied -= OnPlantDied;
+				ModLevelEventApi.PlantAdded -= OnPlantSpawned;
+				ModLevelEventApi.ZombieAdded -= OnZombieSpawned;
+				ModLevelEventApi.ProjectileHit -= OnProjectileHit;
+				ModLevelEventApi.PlantProducedSun -= OnPlantProducedSun;
+				ModLevelEventApi.PlantRemoved -= OnPlantRemoved;
 			}
 			catch { }
 		}

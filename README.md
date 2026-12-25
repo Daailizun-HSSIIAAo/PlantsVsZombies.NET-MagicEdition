@@ -72,7 +72,7 @@ cd 'D:\PlantsVsZombies.NET\DotNETPvZ_DX_PC\bin\Release\netcoreapp3.1'
 ### 2.1 解锁条件
 
 解锁状态由玩家统计与每张法术自己的 `unlock` 条件实时计算，达成后自动解锁，无需消耗货币。
-击杀数由 `ModEvents.ZombieDied` 累计，通关由 `LevelWon` 记录，施法次数由
+击杀数由 `ModLevelEventApi.ZombieDied` 累计，通关由 `LevelWon` 记录，施法次数由
 `SpellCastCompleted` 累计。
 
 | 条件 | 法术 |
@@ -303,7 +303,7 @@ cd 'D:\PlantsVsZombies.NET\DotNETPvZ_DX_PC\bin\Release\netcoreapp3.1'
 1. 原版 `Board.LoadFromFile` 恢复原生字段、实体、地形、背景与内容 Id 重映射。
 2. `ModSavePersistence.ReadSection` 解析 v4；`ApplyLoaded` 依次还原 `ModStatus`、
    格位属性、生效地图、自定义 `ModGridItem` / `ModCoin`，再应用普通/实体 KV 与系统字段。
-3. `ModEvents.LevelLoaded` 触发 `MagicGameplay.OnLevelLoaded`，读取 `magic.runtime.v1`
+3. `ModLevelEventApi.LevelLoaded` 触发 `MagicGameplay.OnLevelLoaded`，读取 `magic.runtime.v1`
    并重建 Cast、冷却、充能、资源、自动施法与对象绑定（按实体 SaveId 或自定义物品定义+坐标重定位）；
    诅咒恢复时重订阅事件，不重复扣费。
 4. `Board.SaveToFile` Harmony 前缀在 v3/v4 段写入前同步魔法运行态；异常只记录日志，不阻塞原版保存。

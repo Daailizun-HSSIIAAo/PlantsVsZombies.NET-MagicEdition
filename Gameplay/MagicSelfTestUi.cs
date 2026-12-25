@@ -690,21 +690,37 @@ namespace MagicEdition.Gameplay
 					UiClick(256, 140);
 					Check("U06 seed-chooser entry button opens Select mode", chooserShown && MagicUI.IsBookOpen && MagicUI.CurrentMode == MagicBookMode.Select);
 					MagicUI.CloseBook();
-					MagicUI.SetTestContext(b, false, default(ModUIRect)); MagicUI.UpdateGameChrome();
+					MagicUI.SetTestContext(b, false, default(ModUIRect));
+					// 用真实游戏棋盘纵向偏移核对钱袋锚点（测试棋盘默认 mY=40 仅用于坐标换算约定）。
+					MagicSelfTest.Set(b, "mY", 0);
+					object appU07 = MagicSelfTest.Get(b, "mApp");
+					object sceneU07 = MagicSelfTest.Get(appU07, "mGameScene");
+					MagicSelfTest.Set(appU07, "mGameScene", Enum.ToObject(sceneU07.GetType(), 3)); // SCENE_PLAYING
+					MagicUI.UpdateGameChrome();
 					object relW = UiField("sReleaseButton");
-					ModUIRect relRect = (ModUIRect)MagicSelfTest.Get(relW, "Rect");
+					ModUIRect coinRect = MagicUI.GetCoinBankRect();
+					ModUIRect hiddenRect = (ModUIRect)MagicSelfTest.Get(relW, "Rect");
 					int worldZ; bool releaseWorldLayer = ModWorldRenderOrderApi.TryGetZOrder(MagicUI.ReleaseButtonWorldDrawId, out worldZ) && worldZ == ModWorldRenderLayer.BeforePlants;
-					ModUIRect sunRect = MagicUI.GetSunBankRect(); ModUIRect expectedRel = MagicUI.ComputeReleaseButtonRect();
-					bool releaseShown = (bool)MagicSelfTest.Get(relW, "Visible") && relRect.Width >= 56 && relRect.Width <= 88
-						&& relRect.Height >= 29 && relRect.Height <= 34
+					bool hiddenAnchor = !MagicUI.IsCoinBankVisible()
+						&& hiddenRect.X == coinRect.X && hiddenRect.Y == coinRect.Y + (coinRect.Height - hiddenRect.Height) / 2
+						&& hiddenRect.X == MagicUI.ComputeReleaseButtonRect().X && hiddenRect.Y == MagicUI.ComputeReleaseButtonRect().Y;
+					MagicSelfTest.Set(b, "mCoinBankFadeCount", 1000);
+					MagicUI.UpdateGameChrome();
+					ModUIRect relRect = (ModUIRect)MagicSelfTest.Get(relW, "Rect");
+					ModUIRect expectedRel = MagicUI.ComputeReleaseButtonRect();
+					bool shownRight = MagicUI.IsCoinBankVisible()
 						&& relRect.X == expectedRel.X && relRect.Y == expectedRel.Y
-						&& relRect.X >= sunRect.Right && relRect.X <= sunRect.Right + 12
-						&& relRect.Y < sunRect.Bottom && relRect.Bottom > sunRect.Y
+						&& relRect.X == coinRect.Right + 5
+						&& relRect.Y == coinRect.Y + (coinRect.Height - relRect.Height) / 2
 						&& relRect.Right <= MagicUI.SafeScreenWidth && relRect.Bottom <= MagicUI.SafeScreenHeight;
+					bool releaseShown = (bool)MagicSelfTest.Get(relW, "Visible") && hiddenAnchor && shownRight
+						&& relRect.Width >= 56 && relRect.Width <= 88 && relRect.Height >= 29 && relRect.Height <= 34;
 					UiClick(relRect.X + relRect.Width / 2f, relRect.Y + relRect.Height / 2f);
 					bool releaseOpened = MagicUI.IsBookOpen && MagicUI.CurrentMode == MagicBookMode.Release;
 					book = AlbumPanel();
-					Check("U07 release button beside sun bank (world layer BeforePlants) opens Release mode, full-width grid uses loadout, game paused", releaseShown && releaseWorldLayer && releaseOpened && book != null && book.PauseGame && book.Rect.Width == 780);
+					MagicSelfTest.Set(b, "mCoinBankFadeCount", 0);
+					MagicSelfTest.Set(b, "mY", 40);
+					Check("U07 release button anchored to coin bank (moves right when money shown, world layer BeforePlants) opens Release mode, full-width grid uses loadout, game paused", releaseShown && releaseWorldLayer && releaseOpened && book != null && book.PauseGame && book.Rect.Width == 780);
 					if (book == null) return;
 					drawErr += DrawSmoke();
 					book.Move(10, 10); ox = book.Rect.X; oy = book.Rect.Y;

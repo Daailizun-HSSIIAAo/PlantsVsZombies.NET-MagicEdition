@@ -647,51 +647,85 @@ namespace MagicEdition.Gameplay
 			return new ModUIRect(sunX, sunY, sunW, sunH);
 		}
 
-		/// <summary>原生铲子按钮的屏幕 X（反射 Constants.UIShovelButtonPosition，用于给释放按钮让位）。</summary>
-		private static int GetShovelButtonX()
+		/// <summary>原生钱袋（Board.DrawUICoinBank）的屏幕矩形；即使钱袋未显示也返回其显示位置，作为释放按钮默认锚点。</summary>
+		internal static ModUIRect GetCoinBankRect()
 		{
+			int x = 110, y = 430, w = 96, h = 44;
 			try
 			{
 				Assembly lawn = typeof(ModDebugApi).Assembly;
 				Type constants = lawn.GetType("Sexy.Generic.Constants", false);
-				FieldInfo posField = constants != null ? constants.GetField("UIShovelButtonPosition", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic) : null;
+				FieldInfo posField = constants != null ? constants.GetField("UICoinBankPosition", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic) : null;
 				object pos = posField != null ? posField.GetValue(null) : null;
-				if (pos == null) return 0;
-				FieldInfo xField = pos.GetType().GetField("X");
-				if (xField != null) return ToInt(xField.GetValue(pos), 0);
-				PropertyInfo xProp = pos.GetType().GetProperty("X");
-				return xProp != null ? ToInt(xProp.GetValue(pos, null), 0) : 0;
+				int px = pos != null ? ToInt(GetMember(pos, "X"), 110) : 110;
+				int py = pos != null ? ToInt(GetMember(pos, "Y"), 479) : 479;
+
+				Type atlas = lawn.GetType("AtlasResources", false);
+				FieldInfo imgField = atlas != null ? atlas.GetField("IMAGE_COINBANK", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic) : null;
+				object img = imgField != null ? imgField.GetValue(null) : null;
+				if (img != null)
+				{
+					int iw = ToInt(GetMember(img, "mWidth"), 0), ih = ToInt(GetMember(img, "mHeight"), 0);
+					if (iw <= 0 || ih <= 0)
+					{
+						MethodInfo gw = img.GetType().GetMethod("GetWidth", Type.EmptyTypes);
+						MethodInfo gh = img.GetType().GetMethod("GetHeight", Type.EmptyTypes);
+						iw = gw != null ? ToInt(gw.Invoke(img, null), 0) : 0;
+						ih = gh != null ? ToInt(gh.Invoke(img, null), 0) : 0;
+					}
+					if (iw > 0 && ih > 0) { w = iw; h = ih; }
+				}
+
+				int boardX = ToInt(GetMember(CurrentBoardRaw, "mX"), 0);
+				int boardY = ToInt(GetMember(CurrentBoardRaw, "mY"), 0);
+				x = px + boardX;
+				y = py - h - 1 + boardY;
+
+				object app = GetMember(CurrentBoardRaw, "mApp");
+				if (app != null)
+				{
+					MethodInfo slot = app.GetType().GetMethod("IsSlotMachineLevel", Type.EmptyTypes);
+					if (slot != null)
+					{
+						object slotRes = slot.Invoke(app, null);
+						if (slotRes is bool && (bool)slotRes) x -= 50;
+					}
+					string mode = Convert.ToString(GetMember(app, "mGameMode"));
+					string dave = Convert.ToString(GetMember(app, "mCrazyDaveState"));
+					if (mode == "GAMEMODE_CHALLENGE_ZEN_GARDEN") x = 450;
+					else if (dave != "CRAZY_DAVE_OFF") x = 150;
+				}
 			}
-			catch { return 0; }
+			catch { }
+			return new ModUIRect(x, y, w, h);
 		}
 
-		/// <summary>释放法术按钮紧贴阳光槽右侧，宽度受铲子限制以免遮挡；空间不足时放到阳光槽右下方。世界层 BeforePlants 绘制以免遮挡场上单位。</summary>
+		/// <summary>钱袋当前是否正在绘制（与 Board.DrawUICoinBank 条件一致）。</summary>
+		internal static bool IsCoinBankVisible()
+		{
+			try
+			{
+				if (ToInt(GetMember(CurrentBoardRaw, "mCoinBankFadeCount"), 0) <= 0) return false;
+				object app = GetMember(CurrentBoardRaw, "mApp");
+				if (app == null) return false;
+				string scene = Convert.ToString(GetMember(app, "mGameScene"));
+				string dave = Convert.ToString(GetMember(app, "mCrazyDaveState"));
+				return scene == "SCENE_PLAYING" || dave != "CRAZY_DAVE_OFF";
+			}
+			catch { return false; }
+		}
+
+		/// <summary>释放法术按钮锚定原生钱袋位置：未显示钱时落在钱袋显示位，显示钱时自动右移到钱袋右侧。</summary>
 		internal static ModUIRect ComputeReleaseButtonRect()
 		{
 			const int bw = 88, bh = 34, gap = 5;
-			ModUIRect sun = GetSunBankRect();
+			ModUIRect coin = GetCoinBankRect();
+			int x = IsCoinBankVisible() ? coin.Right + gap : coin.X;
+			int y = coin.Y + (coin.Height - bh) / 2;
 			int sw = SafeScreenWidth, sh = SafeScreenHeight;
-			int shovelX = GetShovelButtonX();
-			int x = sun.Right + gap;
-			int y = sun.Y + (sun.Height - bh) / 2;
-			int w = bw, h = bh;
-			if (shovelX > 0)
-			{
-				int avail = shovelX - gap - x;
-				if (avail >= 56)
-				{
-					w = Math.Min(bw, avail);
-					h = Math.Max(29, Math.Min(bh, sun.Height));
-					y = sun.Y + (sun.Height - h) / 2;
-				}
-				else
-				{
-					y = sun.Bottom + gap;
-				}
-			}
-			x = Math.Max(4, Math.Min(x, sw - w - 4));
-			y = Math.Max(4, Math.Min(y, sh - h - 4));
-			return new ModUIRect(x, y, w, h);
+			x = Math.Max(4, Math.Min(x, sw - bw - 4));
+			y = Math.Max(4, Math.Min(y, sh - bh - 4));
+			return new ModUIRect(x, y, bw, bh);
 		}
 
 		// ================= 全局按钮/提示绘制 =================
