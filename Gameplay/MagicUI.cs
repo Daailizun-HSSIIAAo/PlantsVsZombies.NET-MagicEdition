@@ -484,11 +484,7 @@ namespace MagicEdition.Gameplay
 			if (sReleaseButton != null)
 			{
 				sReleaseButton.Visible = play && !sTargeting;
-				if (play)
-				{
-					int sw = SafeScreenWidth, sh = SafeScreenHeight;
-					sReleaseButton.Rect = new ModUIRect(sw - 94, sh - 44, 88, 34);
-				}
+				if (play) sReleaseButton.Rect = ComputeReleaseButtonRect();
 			}
 			Diag("chrome hidden=false chooser=" + chooser + " hasBoard=" + HasBoardContext + " finished=" + levelFinished + " award=" + awardShowing + " cur=" + (ModDebugApi.CurrentBoard != null) + " targeting=" + sTargeting + " play=" + play + " rel=" + (sReleaseButton != null && sReleaseButton.Visible) + " relRect=" + (sReleaseButton != null ? sReleaseButton.Rect.X + "," + sReleaseButton.Rect.Y + "," + sReleaseButton.Rect.Width + "," + sReleaseButton.Rect.Height : "null") + " sw=" + SafeScreenWidth + " sh=" + SafeScreenHeight + " chooserRect=" + (chooser ? chooseRect.X + "," + chooseRect.Y : "-") + " chooserBtn=" + (sChooserButton != null && sChooserButton.Visible));
 		}
@@ -615,6 +611,53 @@ namespace MagicEdition.Gameplay
 				return true;
 			}
 			catch { return false; }
+		}
+
+		/// <summary>原生阳光槽的屏幕矩形（反射 Constants/AtlasResources/SeedBank；无头或资源未加载时按 800x480 横屏回退）。</summary>
+		internal static ModUIRect GetSunBankRect()
+		{
+			int sunX = 95, sunY = 0, sunW = 95, sunH = 29;
+			try
+			{
+				Assembly lawn = typeof(ModDebugApi).Assembly;
+				Type constants = lawn.GetType("Sexy.Generic.Constants", false);
+				FieldInfo posField = constants != null ? constants.GetField("UISunBankPositionX", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic) : null;
+				if (posField != null) sunX = ToInt(posField.GetValue(null), 95);
+				// DrawSun 在 Board 坐标系内以 UISunBankPositionX - correction 绘制，Board 自身偏移 +correction，故屏幕 X 即 UISunBankPositionX；
+				// 卡槽栏滑出/滑入期间 mX 会水平偏移，正常对局为 0。
+				object seedBank = GetMember(CurrentBoardRaw, "mSeedBank");
+				if (seedBank != null) sunX += ToInt(GetMember(seedBank, "mX"), 0);
+				Type atlas = lawn.GetType("AtlasResources", false);
+				FieldInfo imgField = atlas != null ? atlas.GetField("IMAGE_DAN_SUNBANK", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic) : null;
+				object img = imgField != null ? imgField.GetValue(null) : null;
+				if (img != null)
+				{
+					int iw = ToInt(GetMember(img, "mWidth"), 0), ih = ToInt(GetMember(img, "mHeight"), 0);
+					if (iw <= 0 || ih <= 0)
+					{
+						MethodInfo gw = img.GetType().GetMethod("GetWidth", Type.EmptyTypes);
+						MethodInfo gh = img.GetType().GetMethod("GetHeight", Type.EmptyTypes);
+						iw = gw != null ? ToInt(gw.Invoke(img, null), 0) : 0;
+						ih = gh != null ? ToInt(gh.Invoke(img, null), 0) : 0;
+					}
+					if (iw > 0 && ih > 0) { sunW = iw; sunH = ih; }
+				}
+			}
+			catch { }
+			return new ModUIRect(sunX, sunY, sunW, sunH);
+		}
+
+		/// <summary>释放法术按钮放在阳光槽正下方并水平居中，保持世界层 BeforePlants 绘制以免遮挡场上单位。</summary>
+		internal static ModUIRect ComputeReleaseButtonRect()
+		{
+			const int bw = 88, bh = 34;
+			ModUIRect sun = GetSunBankRect();
+			int sw = SafeScreenWidth, sh = SafeScreenHeight;
+			int x = sun.X + (sun.Width - bw) / 2;
+			int y = sun.Y + sun.Height + 6;
+			x = Math.Max(4, Math.Min(x, sw - bw - 4));
+			y = Math.Max(4, Math.Min(y, sh - bh - 4));
+			return new ModUIRect(x, y, bw, bh);
 		}
 
 		// ================= 全局按钮/提示绘制 =================

@@ -694,13 +694,16 @@ namespace MagicEdition.Gameplay
 					object relW = UiField("sReleaseButton");
 					ModUIRect relRect = (ModUIRect)MagicSelfTest.Get(relW, "Rect");
 					int worldZ; bool releaseWorldLayer = ModWorldRenderOrderApi.TryGetZOrder(MagicUI.ReleaseButtonWorldDrawId, out worldZ) && worldZ == ModWorldRenderLayer.BeforePlants;
+					ModUIRect sunRect = MagicUI.GetSunBankRect(); ModUIRect expectedRel = MagicUI.ComputeReleaseButtonRect();
 					bool releaseShown = (bool)MagicSelfTest.Get(relW, "Visible") && relRect.Width == 88 && relRect.Height == 34
-						&& relRect.Right >= MagicUI.SafeScreenWidth - 8 && relRect.Bottom >= MagicUI.SafeScreenHeight - 12
+						&& relRect.X == expectedRel.X && relRect.Y == expectedRel.Y
+						&& relRect.Y >= sunRect.Bottom && relRect.Y <= sunRect.Bottom + 12
+						&& Math.Abs((relRect.X + relRect.Width / 2) - (sunRect.X + sunRect.Width / 2)) <= 1
 						&& relRect.Right <= MagicUI.SafeScreenWidth && relRect.Bottom <= MagicUI.SafeScreenHeight;
 					UiClick(relRect.X + relRect.Width / 2f, relRect.Y + relRect.Height / 2f);
 					bool releaseOpened = MagicUI.IsBookOpen && MagicUI.CurrentMode == MagicBookMode.Release;
 					book = AlbumPanel();
-					Check("U07 small bottom-right release button (world layer BeforePlants) opens Release mode, full-width grid uses loadout, game paused", releaseShown && releaseWorldLayer && releaseOpened && book != null && book.PauseGame && book.Rect.Width == 780);
+					Check("U07 release button below sun bank (world layer BeforePlants) opens Release mode, full-width grid uses loadout, game paused", releaseShown && releaseWorldLayer && releaseOpened && book != null && book.PauseGame && book.Rect.Width == 780);
 					if (book == null) return;
 					drawErr += DrawSmoke();
 					book.Move(10, 10); ox = book.Rect.X; oy = book.Rect.Y;
