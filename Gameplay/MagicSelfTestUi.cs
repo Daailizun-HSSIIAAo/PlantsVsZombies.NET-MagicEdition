@@ -372,23 +372,19 @@ namespace MagicEdition.Gameplay
 				SpellAttachments.Clear(); MagicSpellCatalog.RemoveByOwner("audit_goal_content"); ModContentRegistry.UnregisterByOwner("audit_goal_content");
 				Check("G08 JSON pure-data plants/projectiles + attachments load; zombie active binding rejected", cjOk && attOk);
 
-				// G09 通关解锁提示：记录新解锁法术，仅在已通关且未进入奖品/贵宾界面的棋盘菜单下方依次向下铺开，多条不重叠。
+				// G09 通关解锁法术：提交到统一奖励界面（法术自身绘制+描述），不再在菜单弹消息。
 				string winPath = Path.Combine(Path.GetTempPath(), "magic_selftest_goal_win_" + System.Diagnostics.Process.GetCurrentProcess().Id + ".json"); MagicProfileStore.UsePathForTests(winPath);
 				MagicProfile winProf = MagicProfileStore.Current; bool lightningLocked = !winProf.IsUnlocked(MagicSpellCatalog.Get("magic_edition:lightning_chain"));
+				int pendingBefore = ModAwardRegistry.PendingCount;
 				List<SpellDefinition> winUnlocks = MagicProfileStore.RecordWinWithUnlocks(3);
 				bool collected = lightningLocked && winUnlocks.Any(d => d.Id == "magic_edition:lightning_chain") && winProf.IsUnlocked(MagicSpellCatalog.Get("magic_edition:lightning_chain"));
-				MagicUI.EnqueueWinUnlocks(winUnlocks); string[] winTexts = MagicUI.WinUnlockNoticesForTests; bool textsOk = winTexts.Length == winUnlocks.Count && winTexts.Any(s => s.StartsWith("已解锁：")) && winUnlocks.Any(d => Array.Exists(winTexts, s => s.Contains(d.Name)));
-				object wb = MagicSelfTest.NewBoard(100); object menu = System.Runtime.Serialization.FormatterServices.GetUninitializedObject(typeof(ModNativeWorldApi).Assembly.GetTypes().First(t => t.Name == "GameButton")); MagicSelfTest.Set(menu, "mX", 20); MagicSelfTest.Set(menu, "mY", 10); MagicSelfTest.Set(menu, "mWidth", 100); MagicSelfTest.Set(menu, "mHeight", 40); MagicSelfTest.Set(wb, "mMenuButton", menu);
-				bool hiddenBeforeWin = !MagicUI.ShouldShowWinUnlockNotices(wb);
-				MagicSelfTest.Set(wb, "mLevelComplete", true);
-				bool shownAfterWin = MagicUI.ShouldShowWinUnlockNotices(wb);
-				ModUIRect[] nr = MagicUI.ComputeWinUnlockNoticeRects(wb, 2);
-				bool layoutBelowMenu = nr.Length == 2 && nr[0].Y >= 10 + 40 + 8 && nr[1].Y == nr[0].Bottom + 6 && nr[0].Width >= 220 && nr[0].X >= 8 && nr[0].Right <= MagicUI.SafeScreenWidth - 8;
-				Type awardT = typeof(ModNativeWorldApi).Assembly.GetTypes().First(t => t.Name == "AwardScreen"); object app = MagicSelfTest.Get(wb, "mApp"); object award = System.Runtime.Serialization.FormatterServices.GetUninitializedObject(awardT); MagicSelfTest.Set(app, "mAwardScreen", award);
-				bool hiddenOnAward = ModNativeWorldApi.IsAwardScreenShowing(wb) && !MagicUI.ShouldShowWinUnlockNotices(wb);
-				MagicSelfTest.Set(app, "mAwardScreen", null);
+				MagicUI.EnqueueWinUnlocks(winUnlocks); string[] winTexts = MagicUI.WinUnlockNoticesForTests;
+				bool textsOk = winTexts.Length == winUnlocks.Count && winUnlocks.Any(d => Array.Exists(winTexts, s => s == d.Description || s == d.Name));
+				bool submittedToAwards = ModAwardRegistry.PendingCount - pendingBefore == winUnlocks.Count && winUnlocks.Any(d => ModAwardRegistry.CollectPages().Any(p => p.Id == "unlock:" + d.Id && p.Draw != null && p.Description == d.Description));
+				object wb = MagicSelfTest.NewBoard(100); MagicSelfTest.Set(wb, "mLevelComplete", true);
+				bool noMenuNotice = !MagicUI.ShouldShowWinUnlockNotices(wb) && MagicUI.ComputeWinUnlockNoticeRects(wb, 2).Length == 0;
 				MagicUI.ClearWinUnlocks(); bool cleared = MagicUI.WinUnlockNoticesForTests.Length == 0;
-				Check("G09 win unlock notices: collect newly unlocked, boxes below level menu stacked, hidden before win/on award screen, cleared", collected && textsOk && hiddenBeforeWin && shownAfterWin && layoutBelowMenu && hiddenOnAward && cleared);
+				Check("G09 win unlocks submit to award UI (spell draw + description), no menu notice, cleared", collected && textsOk && submittedToAwards && noMenuNotice && cleared);
 
 				// G10 严格 JSON 诊断：未知 effect op 报错；根/法术未知字段写警告；统一报告文本包含 ERROR/WARN 供诊断面板展示。
 				string strictJson = "{\"schemaVersion\":1,\"owner\":\"audit_strict_owner\",\"bogusRoot\":1,\"spells\":[{\"id\":\"audit_bad\",\"name\":\"Bad\",\"school\":\"Fire\",\"targeting\":\"none\",\"bogusField\":true,\"effectGraph\":[{\"op\":\"totally_unknown\",\"x\":1},{\"op\":\"add_sun\",\"amount\":\"1\"}]}]}";
@@ -697,11 +693,14 @@ namespace MagicEdition.Gameplay
 					MagicUI.SetTestContext(b, false, default(ModUIRect)); MagicUI.UpdateGameChrome();
 					object relW = UiField("sReleaseButton");
 					ModUIRect relRect = (ModUIRect)MagicSelfTest.Get(relW, "Rect");
-					bool releaseShown = (bool)MagicSelfTest.Get(relW, "Visible") && relRect.Width == 118 && relRect.Height == 46 && relRect.Right <= MagicUI.SafeScreenWidth && relRect.Bottom <= MagicUI.SafeScreenHeight;
+					int worldZ; bool releaseWorldLayer = ModWorldRenderOrderApi.TryGetZOrder(MagicUI.ReleaseButtonWorldDrawId, out worldZ) && worldZ == ModWorldRenderLayer.BeforePlants;
+					bool releaseShown = (bool)MagicSelfTest.Get(relW, "Visible") && relRect.Width == 88 && relRect.Height == 34
+						&& relRect.Right >= MagicUI.SafeScreenWidth - 8 && relRect.Bottom >= MagicUI.SafeScreenHeight - 12
+						&& relRect.Right <= MagicUI.SafeScreenWidth && relRect.Bottom <= MagicUI.SafeScreenHeight;
 					UiClick(relRect.X + relRect.Width / 2f, relRect.Y + relRect.Height / 2f);
 					bool releaseOpened = MagicUI.IsBookOpen && MagicUI.CurrentMode == MagicBookMode.Release;
 					book = AlbumPanel();
-					Check("U07 in-game bottom-right release button opens Release mode, full-width grid uses loadout, game paused", releaseShown && releaseOpened && book != null && book.PauseGame && book.Rect.Width == 780);
+					Check("U07 small bottom-right release button (world layer BeforePlants) opens Release mode, full-width grid uses loadout, game paused", releaseShown && releaseWorldLayer && releaseOpened && book != null && book.PauseGame && book.Rect.Width == 780);
 					if (book == null) return;
 					drawErr += DrawSmoke();
 					book.Move(10, 10); ox = book.Rect.X; oy = book.Rect.Y;

@@ -71,6 +71,8 @@ namespace MagicEdition.Gameplay
 		private static string sMessage = string.Empty;
 		private static long sMessageUntil;
 		private static readonly List<string> sWinUnlockNotices = new List<string>();
+		/// <summary>释放法术按钮的世界层绘制 Id（在植物/僵尸之前绘制，点击仍由 UI 透明控件接收）。</summary>
+		internal const string ReleaseButtonWorldDrawId = "magic_release_button_world";
 		private static bool sChooserArtTried, sChooserArtOk;
 		internal static object TestBoardOverride;
 		private static bool sTestSeedChooser;
@@ -139,7 +141,9 @@ namespace MagicEdition.Gameplay
 				sToast = AddGlobal("magic_toast", 3000, false, false, DrawToast);
 				sChooserButton = AddGlobal("magic_choose_button", 200, true, true, DrawChooserButton);
 				if (sChooserButton != null) sChooserButton.OnClick = delegate(ModCustomWidget c, ModUIPointerEvent e) { OpenBook(MagicBookMode.Select); };
-				sReleaseButton = AddGlobal("magic_release_button", 150, true, true, DrawReleaseButton);
+				// 释放法术按钮：视觉移到关卡内世界层（BeforePlants，早于植物/僵尸绘制），
+				// 这里保留一个透明点击控件接收点击，避免被植物/僵尸遮挡视野。
+				sReleaseButton = AddGlobal("magic_release_button", 150, true, true, null);
 				if (sReleaseButton != null) sReleaseButton.OnClick = delegate(ModCustomWidget c, ModUIPointerEvent e) { OpenBook(MagicBookMode.Release); };
 				sTargetOverlay = AddGlobal("magic_target_overlay", 5000, true, true, DrawTargetOverlay);
 				if (sTargetOverlay != null)
@@ -150,9 +154,10 @@ namespace MagicEdition.Gameplay
 				}
 			}
 			catch (Exception ex) { SpellLogger.Warn("UI overlays init failed: " + ex.Message); }
-			// 法术世界特效（毒雾/陷阱/法阵/吟唱条/延迟火球/弹体/VFX/代码法术渲染）注册到关卡内渲染顺序，
-			// 位于植物、僵尸、子弹等场上对象之前；Win 解锁提示仍由 sFx 在 UI 层绘制。
+			// 法术世界特效与释放法术按钮都注册到关卡内渲染顺序，位于植物、僵尸、子弹等场上对象之前；
+			// 通关解锁法术已改走 ModAwardRegistry 统一奖励界面，不再在菜单上弹提示。
 			try { ModWorldRenderOrderApi.Register(WorldSpellFxDrawId, ModWorldRenderLayer.BeforePlants, DrawWorldSpellFx); } catch (Exception ex) { SpellLogger.Warn("world fx layer register failed: " + ex.Message); }
+			try { ModWorldRenderOrderApi.Register(ReleaseButtonWorldDrawId, ModWorldRenderLayer.BeforePlants, DrawReleaseButtonWorld); } catch (Exception ex) { SpellLogger.Warn("release button world layer register failed: " + ex.Message); }
 			UpdateGameChrome();
 		}
 
@@ -188,6 +193,7 @@ namespace MagicEdition.Gameplay
 			try { ModMenuRegistry.UnregisterItem("magic_edition.open_book"); } catch { }
 			try { ModUIApi.ClearWidgetsByOwner(MagicContent.Owner); } catch { }
 			try { ModWorldRenderOrderApi.Unregister(WorldSpellFxDrawId); } catch { }
+			try { ModWorldRenderOrderApi.Unregister(ReleaseButtonWorldDrawId); } catch { }
 			sChooserArtTried = false; sChooserArtOk = false;
 		}
 
@@ -206,53 +212,38 @@ namespace MagicEdition.Gameplay
 			if (was && sInitialized) UpdateGameChrome();
 		}
 		public static void HandleLevelBoundary() { CancelTargeting(); sWinUnlockNotices.Clear(); if (IsBookOpen) CloseBookInternal(); UpdateGameChrome(); }
-		/// <summary>通关时记录本次新解锁法术；在关卡菜单下方依次铺开“已解锁：…”框，进入奖品界面/下一关前自动隐藏或清空。</summary>
+		/// <summary>通关时把新解锁法术提交到统一奖励界面：绘制用法术自身图像，文本用法术自身描述，不再在菜单上弹消息。</summary>
 		internal static void EnqueueWinUnlocks(IEnumerable<SpellDefinition> defs)
 		{
 			sWinUnlockNotices.Clear();
 			if (defs == null) return;
-			foreach (SpellDefinition def in defs) if (def != null && !string.IsNullOrEmpty(def.Name)) sWinUnlockNotices.Add("已解锁：" + def.Name);
+			foreach (SpellDefinition def in defs)
+			{
+				if (def == null || string.IsNullOrEmpty(def.Id)) continue;
+				SpellDefinition captured = def;
+				sWinUnlockNotices.Add(string.IsNullOrEmpty(captured.Description) ? captured.Name : captured.Description);
+				try
+				{
+					ModAwardRegistry.Submit(new ModAwardSpec
+					{
+						Id = "unlock:" + captured.Id,
+						Title = string.IsNullOrEmpty(captured.Name) ? captured.Id : captured.Name,
+						Description = captured.Description ?? string.Empty,
+						Category = ModAwardCategory.Other,
+						Priority = 100,
+						Draw = delegate(ModDrawContext d, ModUIRect r) { MagicSpellArtResolver.Draw(captured, r, d, false); }
+					});
+				}
+				catch (Exception ex) { SpellLogger.Warn("submit spell unlock award failed: " + ex.Message); }
+			}
 		}
 		internal static string[] WinUnlockNoticesForTests { get { return sWinUnlockNotices.ToArray(); } }
 		internal static void ClearWinUnlocks() { sWinUnlockNotices.Clear(); }
-		internal static void DrawWinUnlockNoticesForTests(ModDrawContext d) { DrawWinUnlockNotices(d); }
-		/// <summary>仅当通关提示非空、棋盘已通关且未进入奖品/贵宾奖励界面时可显示（不覆盖奖励渲染）。</summary>
-		internal static bool ShouldShowWinUnlockNotices(object board)
-		{
-			return sWinUnlockNotices.Count > 0 && board != null && ModNativeWorldApi.IsLevelComplete(board) && !ModNativeWorldApi.IsAwardScreenShowing(board);
-		}
-		/// <summary>从关卡菜单按钮下缘开始，多条“已解锁…”框按固定间距依次向下排列。</summary>
-		internal static ModUIRect[] ComputeWinUnlockNoticeRects(object board, int count)
-		{
-			if (count <= 0 || board == null) return new ModUIRect[0];
-			int mx, my, mw, mh; if (!ModNativeWorldApi.GetLevelMenuBounds(board, out mx, out my, out mw, out mh)) return new ModUIRect[0];
-			int sw = Math.Max(320, SafeScreenWidth), barH = 28, gap = 6, y0 = my + mh + 8;
-			ModUIRect[] rects = new ModUIRect[count];
-			for (int i = 0; i < count; i++)
-			{
-				string text = i < sWinUnlockNotices.Count ? sWinUnlockNotices[i] : "已解锁";
-				int tw = ModDrawApi.MeasureTextWidth(text); if (tw <= 0) tw = text.Length * 14;
-				int bw = Math.Max(220, Math.Min(Math.Max(220, sw - 16), tw + 36));
-				int x = mx + (mw - bw) / 2; x = Math.Max(8, Math.Min(Math.Max(8, sw - bw - 8), x));
-				rects[i] = new ModUIRect(x, y0 + i * (barH + gap), bw, barH);
-			}
-			return rects;
-		}
-		private static void DrawWinUnlockNotices(ModDrawContext d)
-		{
-			object board = ModDebugApi.CurrentBoard ?? TestBoardOverride;
-			if (!ShouldShowWinUnlockNotices(board)) return;
-			ModUIRect[] rects = ComputeWinUnlockNoticeRects(board, sWinUnlockNotices.Count); if (rects.Length == 0) return;
-			for (int i = 0; i < sWinUnlockNotices.Count; i++)
-			{
-				string text = sWinUnlockNotices[i];
-				ModUIRect r = rects[i];
-				ModUIPaint.Shadow(r, 4, 80);
-				ModUIPaint.RoundedRect(r, 6, C(34, 24, 26, 242));
-				ModUIPaint.RoundedOutline(r, 6, Gold, 2);
-				ModDrawApi.DrawText(text, r.X + r.Width / 2, r.Y + 5, Gold, DrawStringJustification.DS_ALIGN_CENTER, 0.96f);
-			}
-		}
+		internal static void DrawWinUnlockNoticesForTests(ModDrawContext d) { }
+		/// <summary>解锁法术已改走统一奖励界面，不再在菜单右上角/关卡菜单下方弹消息。</summary>
+		internal static bool ShouldShowWinUnlockNotices(object board) { return false; }
+		internal static ModUIRect[] ComputeWinUnlockNoticeRects(object board, int count) { return new ModUIRect[0]; }
+		private static void DrawWinUnlockNotices(ModDrawContext d) { }
 
 		// ================= 模式入口 =================
 		public static bool IsBookOpen { get { return sBook != null && ModUIApi.IsPanelAlive(sBook.Handle) && sBook.Visible; } }
@@ -496,7 +487,7 @@ namespace MagicEdition.Gameplay
 				if (play)
 				{
 					int sw = SafeScreenWidth, sh = SafeScreenHeight;
-					sReleaseButton.Rect = new ModUIRect(sw - 132, sh - 68, 118, 46);
+					sReleaseButton.Rect = new ModUIRect(sw - 94, sh - 44, 88, 34);
 				}
 			}
 			Diag("chrome hidden=false chooser=" + chooser + " hasBoard=" + HasBoardContext + " finished=" + levelFinished + " award=" + awardShowing + " cur=" + (ModDebugApi.CurrentBoard != null) + " targeting=" + sTargeting + " play=" + play + " rel=" + (sReleaseButton != null && sReleaseButton.Visible) + " relRect=" + (sReleaseButton != null ? sReleaseButton.Rect.X + "," + sReleaseButton.Rect.Y + "," + sReleaseButton.Rect.Width + "," + sReleaseButton.Rect.Height : "null") + " sw=" + SafeScreenWidth + " sh=" + SafeScreenHeight + " chooserRect=" + (chooser ? chooseRect.X + "," + chooseRect.Y : "-") + " chooserBtn=" + (sChooserButton != null && sChooserButton.Visible));
@@ -644,16 +635,26 @@ namespace MagicEdition.Gameplay
 			ModDrawApi.DrawTextOutlined(art ? "法术选择" : "法术选择", r.X + r.Width / 2 + 9, r.Y + 11, C(255, 244, 214), DrawStringJustification.DS_ALIGN_CENTER);
 		}
 
+		/// <summary>关卡内世界层（BeforePlants）绘制释放法术按钮：早于植物、僵尸等对象绘制，不遮挡场上单位。</summary>
+		private static void DrawReleaseButtonWorld(ModDrawContext d)
+		{
+			if (sReleaseButton == null || !sReleaseButton.Visible || IsBookOpen || NativeUiBlocksChrome()) return;
+			DrawReleaseButtonVisual(sReleaseButton.Rect, sReleaseButton.IsHovered || sReleaseButton.IsPressed);
+		}
+
 		private static void DrawReleaseButton(ModCustomWidget w, ModDrawContext d)
 		{
-			if (!w.Visible || NativeUiBlocksChrome()) return;
-			ModUIRect r = w.Rect; bool hov = w.IsHovered || w.IsPressed;
-			Diag("drawReleaseButton rect=" + r.X + "," + r.Y + "," + r.Width + "," + r.Height + " visible=" + w.Visible + " book=" + IsBookOpen);
-			ModUIPaint.Shadow(r, 5, 80);
-			ModUIPaint.RoundedRect(r, 10, hov ? C(88, 60, 146, 252) : C(56, 39, 100, 246));
-			ModUIPaint.RoundedOutline(r, 10, hov ? Gold : C(208, 174, 110), 2);
-			ModDrawApi.DrawText("✦", r.X + 22, r.Y + 12, Gold, DrawStringJustification.DS_ALIGN_CENTER, 1.25f);
-			ModDrawApi.DrawText("释放法术", r.X + r.Width / 2 + 10, r.Y + 13, C(255, 244, 218), DrawStringJustification.DS_ALIGN_CENTER);
+			// 视觉已交由世界层 BeforePlants 绘制，此处仅保留透明点击命中区域。
+		}
+
+		private static void DrawReleaseButtonVisual(ModUIRect r, bool hov)
+		{
+			Diag("drawReleaseButton rect=" + r.X + "," + r.Y + "," + r.Width + "," + r.Height + " book=" + IsBookOpen);
+			ModUIPaint.Shadow(r, 4, 80);
+			ModUIPaint.RoundedRect(r, 7, hov ? C(88, 60, 146, 252) : C(56, 39, 100, 246));
+			ModUIPaint.RoundedOutline(r, 7, hov ? Gold : C(208, 174, 110), 2);
+			ModDrawApi.DrawText("✦", r.X + 14, r.Y + 8, Gold, DrawStringJustification.DS_ALIGN_CENTER, 0.95f);
+			ModDrawApi.DrawText("释放法术", r.X + r.Width / 2 + 6, r.Y + 9, C(255, 244, 218), DrawStringJustification.DS_ALIGN_CENTER);
 		}
 
 		private static void DrawToast(ModCustomWidget w, ModDrawContext d)
@@ -667,11 +668,9 @@ namespace MagicEdition.Gameplay
 			ModDrawApi.DrawText(sMessage, sw / 2, by + 8, ClayInk, DrawStringJustification.DS_ALIGN_CENTER);
 		}
 
-		/// <summary>UI 层覆盖控件（sFx）：只负责通关解锁提示；世界法术特效已移至关卡内渲染顺序层 DrawWorldSpellFx。</summary>
+		/// <summary>UI 层覆盖控件（sFx）：通关解锁提示已改走 ModAwardRegistry 统一奖励界面，此处不再绘制；世界法术特效在 DrawWorldSpellFx。</summary>
 		private static void DrawWorldFx(ModCustomWidget w, ModDrawContext d)
 		{
-			try { DrawWinUnlockNotices(d); }
-			catch { }
 		}
 
 		/// <summary>关卡内法术世界特效（注册在 ModWorldRenderLayer.BeforePlants）：按当前棋盘运行态轻量绘制毒雾、休眠陷阱、召唤阵、吟唱条、延迟火球、弹体、临时 VFX 与代码法术渲染。</summary>
