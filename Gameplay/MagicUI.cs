@@ -647,17 +647,51 @@ namespace MagicEdition.Gameplay
 			return new ModUIRect(sunX, sunY, sunW, sunH);
 		}
 
-		/// <summary>释放法术按钮放在阳光槽正下方并水平居中，保持世界层 BeforePlants 绘制以免遮挡场上单位。</summary>
+		/// <summary>原生铲子按钮的屏幕 X（反射 Constants.UIShovelButtonPosition，用于给释放按钮让位）。</summary>
+		private static int GetShovelButtonX()
+		{
+			try
+			{
+				Assembly lawn = typeof(ModDebugApi).Assembly;
+				Type constants = lawn.GetType("Sexy.Generic.Constants", false);
+				FieldInfo posField = constants != null ? constants.GetField("UIShovelButtonPosition", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic) : null;
+				object pos = posField != null ? posField.GetValue(null) : null;
+				if (pos == null) return 0;
+				FieldInfo xField = pos.GetType().GetField("X");
+				if (xField != null) return ToInt(xField.GetValue(pos), 0);
+				PropertyInfo xProp = pos.GetType().GetProperty("X");
+				return xProp != null ? ToInt(xProp.GetValue(pos, null), 0) : 0;
+			}
+			catch { return 0; }
+		}
+
+		/// <summary>释放法术按钮紧贴阳光槽右侧，宽度受铲子限制以免遮挡；空间不足时放到阳光槽右下方。世界层 BeforePlants 绘制以免遮挡场上单位。</summary>
 		internal static ModUIRect ComputeReleaseButtonRect()
 		{
-			const int bw = 88, bh = 34;
+			const int bw = 88, bh = 34, gap = 5;
 			ModUIRect sun = GetSunBankRect();
 			int sw = SafeScreenWidth, sh = SafeScreenHeight;
-			int x = sun.X + (sun.Width - bw) / 2;
-			int y = sun.Y + sun.Height + 6;
-			x = Math.Max(4, Math.Min(x, sw - bw - 4));
-			y = Math.Max(4, Math.Min(y, sh - bh - 4));
-			return new ModUIRect(x, y, bw, bh);
+			int shovelX = GetShovelButtonX();
+			int x = sun.Right + gap;
+			int y = sun.Y + (sun.Height - bh) / 2;
+			int w = bw, h = bh;
+			if (shovelX > 0)
+			{
+				int avail = shovelX - gap - x;
+				if (avail >= 56)
+				{
+					w = Math.Min(bw, avail);
+					h = Math.Max(29, Math.Min(bh, sun.Height));
+					y = sun.Y + (sun.Height - h) / 2;
+				}
+				else
+				{
+					y = sun.Bottom + gap;
+				}
+			}
+			x = Math.Max(4, Math.Min(x, sw - w - 4));
+			y = Math.Max(4, Math.Min(y, sh - h - 4));
+			return new ModUIRect(x, y, w, h);
 		}
 
 		// ================= 全局按钮/提示绘制 =================
@@ -696,8 +730,17 @@ namespace MagicEdition.Gameplay
 			ModUIPaint.Shadow(r, 4, 80);
 			ModUIPaint.RoundedRect(r, 7, hov ? C(88, 60, 146, 252) : C(56, 39, 100, 246));
 			ModUIPaint.RoundedOutline(r, 7, hov ? Gold : C(208, 174, 110), 2);
-			ModDrawApi.DrawText("✦", r.X + 14, r.Y + 8, Gold, DrawStringJustification.DS_ALIGN_CENTER, 0.95f);
-			ModDrawApi.DrawText("释放法术", r.X + r.Width / 2 + 6, r.Y + 9, C(255, 244, 218), DrawStringJustification.DS_ALIGN_CENTER);
+			int ty = r.Y + (r.Height - 18) / 2;
+			if (r.Width < 76)
+			{
+				ModDrawApi.DrawText("✦", r.X + 11, ty, Gold, DrawStringJustification.DS_ALIGN_CENTER, 0.9f);
+				ModDrawApi.DrawText("法术", r.X + r.Width / 2 + 7, ty, C(255, 244, 218), DrawStringJustification.DS_ALIGN_CENTER);
+			}
+			else
+			{
+				ModDrawApi.DrawText("✦", r.X + 14, ty, Gold, DrawStringJustification.DS_ALIGN_CENTER, 0.95f);
+				ModDrawApi.DrawText("释放法术", r.X + r.Width / 2 + 6, ty, C(255, 244, 218), DrawStringJustification.DS_ALIGN_CENTER);
+			}
 		}
 
 		private static void DrawToast(ModCustomWidget w, ModDrawContext d)
