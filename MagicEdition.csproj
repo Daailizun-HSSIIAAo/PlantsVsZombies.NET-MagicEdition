@@ -8,10 +8,15 @@
     <Nullable>disable</Nullable>
     <Deterministic>true</Deterministic>
     <NoWarn>$(NoWarn);NETSDK1138</NoWarn>
+    <!-- 本工程只编译「改版核心」的具体内容；通用法术引擎在 MagicLib 工程中。 -->
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
   </PropertyGroup>
   <ItemGroup>
-    <!-- 宿主程序集：由 install.ps1 从已安装的 PlantsVsZombies.NET 复制到 refs/LAWN.dll。
-         不随本仓库提交，也不复制到构建输出（运行时由宿主 LAWN.exe 提供）。 -->
+    <Compile Include="MagicMod.cs" />
+    <Compile Include="Gameplay\**\*.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="MagicLib\MagicLib.csproj" />
     <Reference Include="LAWN">
       <HintPath>refs\LAWN.dll</HintPath>
       <Private>false</Private>

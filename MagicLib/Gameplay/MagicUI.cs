@@ -12,7 +12,7 @@ namespace MagicEdition.Gameplay
 {
 	public enum MagicBookMode { Browse, Select, Release }
 
-	/// <summary>图鉴风格法术界面：图鉴背景、顶部学派卡槽横滑、法术小游戏按钮翻页/滑动、右侧图鉴详情；浏览/选择/释放三模式；无局内底栏，改右下角释放入口与选卡界面入口。</summary>
+	/// <summary>图鉴风格法术界面：图鉴背景、顶部派系卡槽横滑、法术小游戏按钮翻页/滑动、右侧图鉴详情；浏览/选择/释放三模式；无局内底栏，改右下角释放入口与选卡界面入口。</summary>
 	public static class MagicUI
 	{
 		internal const int BookW = 780, BookH = 520;
@@ -330,11 +330,24 @@ namespace MagicEdition.Gameplay
 		private static void CloseBookPopups() { try { ModUIApi.ClosePopupMenus(); } catch { } sFilterPopup = null; sSortPopup = null; }
 
 		// ================= 数据与选择 =================
-		/// <summary>只显示至少注册了一个可展示法术的学派（空学派/仅隐藏载体的学派不占位）。</summary>
+		/// <summary>浏览页面只渲染「至少遇到过一个该派系法术」的派系；其它模式仅过滤空派系/隐藏载体。</summary>
 		private static SpellSchool[] GetVisibleSchools()
 		{
 			SpellDefinition[] all = MagicSpellCatalog.All();
-			return SpellSchoolRegistry.All().Where(s => s != null && all.Any(d => d != null && !d.HiddenFromBook && string.Equals(SpellSchoolRegistry.NormalizeId(d.SchoolId), SpellSchoolRegistry.NormalizeId(s.Id), StringComparison.OrdinalIgnoreCase))).ToArray();
+			bool browseOnly = sMode == MagicBookMode.Browse;
+			MagicProfile profile = MagicProfileStore.Current;
+			return SpellSchoolRegistry.All().Where(s => s != null && all.Any(d =>
+				d != null && !d.HiddenFromBook
+				&& (!browseOnly || IsSpellEncountered(d, profile))
+				&& string.Equals(SpellSchoolRegistry.NormalizeId(d.SchoolId), SpellSchoolRegistry.NormalizeId(s.Id), StringComparison.OrdinalIgnoreCase))).ToArray();
+		}
+
+		/// <summary>玩家是否遇到过该法术：已解锁，或曾在实际对局中遇见过（含敌方/特殊法术）。</summary>
+		internal static bool IsSpellEncountered(SpellDefinition theDef, MagicProfile theProfile)
+		{
+			if (theDef == null || theProfile == null) return false;
+			if (theProfile.EncounteredSpells != null && theProfile.EncounteredSpells.Contains(theDef.Id, StringComparer.OrdinalIgnoreCase)) return true;
+			return theProfile.IsUnlocked(theDef);
 		}
 		private static SpellDefinition[] GetSchoolItems(string schoolId)
 		{
@@ -921,7 +934,7 @@ namespace MagicEdition.Gameplay
 			else if (sMode == MagicBookMode.Release)
 				ModDrawApi.DrawTextShadow("全部已带入法术 · 点击法术释放", ox + BookW / 2, oy + 12, ClayInk, DrawStringJustification.DS_ALIGN_CENTER);
 			else
-				ModDrawApi.DrawTextShadow("点击学派与条件筛选 · 点击法术查看图鉴", ox + BookW / 2, oy + 12, ClayMuted, DrawStringJustification.DS_ALIGN_CENTER);
+				ModDrawApi.DrawTextShadow("点击派系与条件筛选 · 点击法术查看图鉴", ox + BookW / 2, oy + 12, ClayMuted, DrawStringJustification.DS_ALIGN_CENTER);
 
 			TabLayout tabs = GetTabLayout(ox, oy);
 			if (tabs.ShowBrowse) DrawHeaderPill(tabs.Browse, MagicLoc.Get("ui.mode.browse", "浏览"), sMode == MagicBookMode.Browse);
@@ -954,7 +967,7 @@ namespace MagicEdition.Gameplay
 			ModDrawApi.DrawText(label, r.X + r.Width / 2, r.Y + 3, selected ? Gold : ClayMuted, DrawStringJustification.DS_ALIGN_CENTER);
 		}
 
-		// ================= 顶部学派卡槽 + 横滑条 =================
+		// ================= 顶部派系卡槽 + 横滑条 =================
 		private static ModUIRect GetSchoolViewport(int ox, int oy) { return new ModUIRect(ox + SchoolX, oy + SchoolY, SchoolViewW, SchoolH); }
 		private static ModUIRect GetSchoolSliderRect(int ox, int oy) { return new ModUIRect(ox + 76, oy + 100, BookW - 152, 8); }
 		private static int SchoolThumbW(ModUIRect track)
@@ -1000,7 +1013,7 @@ namespace MagicEdition.Gameplay
 			ModUIRect r = ctx.Rect;
 			ModUIPaint.RoundedRect(r, 7, ctx.Selected ? C(76, 58, 112, 248) : C(46, 36, 48, 238));
 			ModUIPaint.RoundedOutline(r, 7, ctx.Selected ? Gold : C(150, 124, 106), ctx.Selected ? 2 : 1);
-			ModDrawApi.DrawText("✦ " + (ctx.School != null ? ctx.School.Name : "学派"), r.X + r.Width / 2, r.Y + 20, ctx.Selected ? Gold : ClayMuted, DrawStringJustification.DS_ALIGN_CENTER);
+			ModDrawApi.DrawText("✦ " + (ctx.School != null ? ctx.School.Name : "派系"), r.X + r.Width / 2, r.Y + 20, ctx.Selected ? Gold : ClayMuted, DrawStringJustification.DS_ALIGN_CENTER);
 		}
 		/// <summary>原版图鉴风格滚动条：白色、半透明、无时显轨道；只在滚动/拖动后短暂显示。</summary>
 		private static void DrawAlmanacScrollbar(ModUIRect track, float progress, float thumbFraction, bool vertical)
@@ -1200,7 +1213,7 @@ namespace MagicEdition.Gameplay
 		private static void DrawSplitBrowse(int ox, int oy, ModDrawContext draw)
 		{
 			SpellDefinition[] items = GetSchoolItems(sSelectedSchoolId);
-			if (items.Length == 0) ModDrawApi.DrawTextShadow("这个学派暂时没有法术", ox + 30 + 180, oy + 250, ClayInk, DrawStringJustification.DS_ALIGN_CENTER);
+			if (items.Length == 0) ModDrawApi.DrawTextShadow("这个派系暂时没有法术", ox + 30 + 180, oy + 250, ClayInk, DrawStringJustification.DS_ALIGN_CENTER);
 			else DrawSpellGrid(ox, oy, items);
 			DrawDetailPane(ox, oy, draw);
 		}
@@ -1244,7 +1257,7 @@ namespace MagicEdition.Gameplay
 				return lines;
 			}
 			SpellSchool school = SpellSchoolRegistry.Get(def.SchoolId) ?? SpellSchoolRegistry.Get(def.School.ToString());
-			string meta = (school != null ? school.Name + "学派" : "法术") + " · " + MagicSpellInput.LifecycleText(def);
+			string meta = (school != null ? school.Name + "派系" : "法术") + " · " + MagicSpellInput.LifecycleText(def);
 			AppendDetailLines(lines, meta, textWidth, PaperMuted);
 			AppendDetailLines(lines, "使用归属：" + SpellUsageText.CategoryName(def.Exclusivity) + "（" + SpellUsageText.Describe(def.UsableBy) + "）", textWidth, PaperMuted);
 			AppendDetailLines(lines, "释放方式：" + (def.EffectiveActivation == SpellActivationMode.Passive ? "被动触发" : "主动点击释放") + (def.IsZombieBound ? "（僵尸绑定恒为被动）" : ""), textWidth, PaperMuted);
@@ -1487,7 +1500,7 @@ namespace MagicEdition.Gameplay
 			// 左下角「专属」「排序」弹出列表入口（不占据屏幕、不遮挡法术网格）。
 			if (HitRect(GetFilterButtonRect(ox, oy), e.X, e.Y, 2)) { OpenExclusivePopup(ox, oy); return; }
 			if (HitRect(GetSortButtonRect(ox, oy), e.X, e.Y, 2)) { OpenSortPopup(ox, oy); return; }
-			// 学派卡槽（仅浏览/选择模式；释放模式统一一页）
+			// 派系卡槽（仅浏览/选择模式；释放模式统一一页）
 			ModUIRect vp = GetSchoolViewport(ox, oy);
 			if (sMode != MagicBookMode.Release && HitRect(vp, e.X, e.Y, 0))
 			{

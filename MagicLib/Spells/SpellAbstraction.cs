@@ -18,7 +18,7 @@ namespace MagicEdition.Spells
 		public SpellSchool School;
 		public bool IsDetail;
 
-		/// <summary>使用所属学派注册的默认图像（不递归回本法术的 Render）。</summary>
+		/// <summary>使用所属派系注册的默认图像（不递归回本法术的 Render）。</summary>
 		public bool DrawDefaultImage() { MagicSpellArtResolver.DrawSchoolDefault(this.Definition, this.Rect, this.Draw, this.IsDetail); return true; }
 		/// <summary>绘制已注册 MOD 美术图片。</summary>
 		public bool DrawArt(string artId, int frameIndex = 0) { return !string.IsNullOrEmpty(artId) && ModDrawApi.DrawImageStretched(artId, this.Rect.X, this.Rect.Y, this.Rect.Width, this.Rect.Height, frameIndex); }
@@ -87,7 +87,7 @@ namespace MagicEdition.Spells
 			}
 			ModUIPaint.Circle(cx, cy, Math.Max(3, radius / 10), new SexyColor(255, 244, 210, 210));
 		}
-		/// <summary>用当前学派主色绘制法阵。</summary>
+		/// <summary>用当前派系主色绘制法阵。</summary>
 		public void DrawDefaultMagicCircle(int radius, float spin = 0f) { this.DrawMagicCircle(radius, this.Accent, spin); }
 	}
 

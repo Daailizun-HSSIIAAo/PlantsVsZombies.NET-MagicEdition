@@ -6,7 +6,7 @@ using Sexy;
 
 namespace MagicEdition.Spells
 {
-	/// <summary>内置学派枚举（兼容旧 JSON/API 的 School 字段）；新代码推荐继承抽象类 SpellSchool 并注册。</summary>
+	/// <summary>内置派系枚举（兼容旧 JSON/API 的 School 字段）；新代码推荐继承抽象类 SpellSchool 并注册。</summary>
 	public enum SpellSchoolKind { Arcane, Fire, Ice, Spirit, Curse, Light, Nature, Storm }
 	public enum SpellTargetingMode { None, Point, Entity, PointAndEntity }
 	public enum SpellEntityKind { Plant, Zombie, Projectile, Coin, GridItem, LawnMower }
@@ -85,7 +85,7 @@ namespace MagicEdition.Spells
 		public string Name = string.Empty;
 		public string Description = string.Empty;
 		public SpellSchoolKind School = SpellSchoolKind.Arcane;
-		/// <summary>学派注册 Id（默认与 School 枚举小写一致；第三方可注册自定义学派 Id）。</summary>
+		/// <summary>派系注册 Id（默认与 School 枚举小写一致；第三方可注册自定义派系 Id）。</summary>
 		public string SchoolId = "arcane";
 		public string[] Tags = new string[0];
 		public SpellTargetingMode Targeting = SpellTargetingMode.Entity;
@@ -165,9 +165,9 @@ namespace MagicEdition.Spells
 		public bool IsDataDriven;
 		/// <summary>仅作为自动施法/内部效果载体，不在法术书/卡组中展示。</summary>
 		public bool HiddenFromBook;
-		/// <summary>法术按钮框内图片；为空时使用所属学派的默认法术图像。</summary>
+		/// <summary>法术按钮框内图片；为空时使用所属派系的默认法术图像。</summary>
 		public SpellImageDefinition Image;
-		/// <summary>右侧图鉴详情大图；为空时继承 Image，再为空则用学派默认图像/默认绘制。</summary>
+		/// <summary>右侧图鉴详情大图；为空时继承 Image，再为空则用派系默认图像/默认绘制。</summary>
 		public SpellImageDefinition DetailImage;
 		/// <summary>法术自定解锁条件（通过某关、击杀数、施法次数或自定义谓词）。</summary>
 		public SpellUnlockCondition UnlockCondition;

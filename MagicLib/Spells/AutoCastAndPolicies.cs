@@ -94,7 +94,7 @@ namespace MagicEdition.Spells
 		public static int TotalCastAttempts;
 		public static int ThrottledCount;
 		/// <summary>自动施法回调执行期间指向当前棋盘（供 ShouldCast 查询真实战场，避免全局当前棋盘在无头测试或切关瞬间不一致）。</summary>
-		internal static object CurrentBoardForCallback;
+		public static object CurrentBoardForCallback;
 
 		private static SpellAutoCastApiImpl For(object board, bool create)
 		{

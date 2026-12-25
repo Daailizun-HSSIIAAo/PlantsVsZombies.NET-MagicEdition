@@ -62,12 +62,15 @@ namespace MagicEdition.Spells
 		public static void Load(string filePath)
 		{
 			if (string.IsNullOrEmpty(filePath) || !File.Exists(filePath)) return;
-			try
-			{
-				JObject o = JObject.Parse(File.ReadAllText(filePath));
-				lock (sMap) { sMap.Clear(); foreach (JProperty p in o.Properties()) sMap[p.Name] = p.Value != null ? p.Value.ToString() : string.Empty; }
-			}
+			try { LoadJson(File.ReadAllText(filePath)); }
 			catch (Exception ex) { SpellLogger.Warn("loc.json load failed: " + ex.Message); }
+		}
+		/// <summary>从字符串加载全局本地化表（供嵌入式自检夹具使用）。</summary>
+		public static void LoadJson(string json)
+		{
+			if (string.IsNullOrEmpty(json)) return;
+			JObject o = JObject.Parse(json);
+			lock (sMap) { sMap.Clear(); foreach (JProperty p in o.Properties()) sMap[p.Name] = p.Value != null ? p.Value.ToString() : string.Empty; }
 		}
 		/// <summary>加载第三方 MOD 专属本地化（独立命名空间）；ownerId 为空等同于全局内置表。</summary>
 		public static int LoadForOwner(string filePath, string ownerId)

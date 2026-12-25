@@ -5,6 +5,7 @@ using System.Linq;
 using System.Reflection;
 using Lawn.Modding;
 using MagicEdition.Spells;
+using MagicEdition.Tests;
 using Sexy;
 
 namespace MagicEdition.Gameplay
@@ -241,13 +242,13 @@ namespace MagicEdition.Gameplay
 				SpellSystem.Tick(rb, 225); SpellSystem.RenderCodeSpells(rb, null); int w2 = ward.CastRenderCalls;
 				SpellSystem.Tick(rb, 251); SpellSystem.RenderCodeSpells(rb, null); int w3 = ward.CastRenderCalls; bool wAfter = ward.LastAfterglow;
 				Check("C06 active duration spell RenderCast each frame then afterglow; active progress advances [wok=" + wok + " calls=" + w1 + "/" + w2 + "/" + w3 + " active=" + wActive + " after=" + wAfter + " live=" + SpellSystem.GetActiveCasts(rb).Length + " prog=" + ward.LastProgress + "]", wok && w1 == 1 && wActive && w2 == 2 && w3 == 3 && wAfter && SpellSystem.GetActiveCasts(rb).Length == 0);
-				// 抽象学派类：注册、按钮/默认法术图由子类绘制；图鉴默认图解析回调到抽象方法。
-				SpellSchoolDefinition schoolDef = new SpellSchoolDefinition { Id = "magic_edition:test_school", Name = "测试学派", Glyph = "测", Accent = new SexyColor(120, 220, 200) };
+				// 抽象派系类：注册、按钮/默认法术图由子类绘制；图鉴默认图解析回调到抽象方法。
+				SpellSchoolDefinition schoolDef = new SpellSchoolDefinition { Id = "magic_edition:test_school", Name = "测试派系", Glyph = "测", Accent = new SexyColor(120, 220, 200) };
 				TestRuneSchool school = new TestRuneSchool(schoolDef); SpellSchool regSchool = school.Register();
-				bool schoolReg = ReferenceEquals(regSchool, school) && ReferenceEquals(SpellSchoolRegistry.Get("magic_edition:test_school"), school) && school.Name == "测试学派" && school.Accent.mGreen == 220;
+				bool schoolReg = ReferenceEquals(regSchool, school) && ReferenceEquals(SpellSchoolRegistry.Get("magic_edition:test_school"), school) && school.Name == "测试派系" && school.Accent.mGreen == 220;
 				school.RenderButton(new SpellSchoolButtonContext { Rect = new ModUIRect(0, 0, 80, 60), School = school });
 				school.RenderDefaultSpellImage(new SpellImageContext { Rect = new ModUIRect(0, 0, 80, 80), Spell = def, School = school });
-				SpellDefinition noImgDef = new SpellDefinition { Id = "magic_edition:test_school_probe", Name = "学派图测试", SchoolId = "magic_edition:test_school" };
+				SpellDefinition noImgDef = new SpellDefinition { Id = "magic_edition:test_school_probe", Name = "派系图测试", SchoolId = "magic_edition:test_school" };
 				MagicSpellArtResolver.DrawSchoolDefault(noImgDef, new ModUIRect(0, 0, 80, 80), null, false);
 				MagicSpellArtResolver.DrawSchoolDefault(noImgDef, new ModUIRect(0, 0, 160, 120), null, true);
 				Check("C07 abstract SpellSchool subclass drives button and school default images", schoolReg && school.ButtonCalls == 1 && school.ImageCalls == 3);
@@ -339,8 +340,8 @@ namespace MagicEdition.Gameplay
 				int zHp1 = (int)MagicSelfTest.Get(zr1, "mBodyHealth"), zHp2 = (int)MagicSelfTest.Get(zr2, "mBodyHealth");
 				Check("G05 zone JSON shapes row/rect target correct rows only [ok=" + zOk + "/" + zOk2 + " hp=" + zHp1 + "/" + zHp2 + "]", zOk && zOk2 && zHp1 == 490 && zHp2 == 493);
 
-				// G06 空学派不显示；排序默认解锁在前→专属→字母正序，专属关闭时回正常字母序、解锁切换后锁定在前。
-				EmptyAuditSchool emptySchool = new EmptyAuditSchool(new SpellSchoolDefinition { Id = "audit_empty_school", Name = "空学派", Glyph = "空" }); emptySchool.Register();
+				// G06 空派系不显示；排序默认解锁在前→专属→字母正序，专属关闭时回正常字母序、解锁切换后锁定在前。
+				EmptyAuditSchool emptySchool = new EmptyAuditSchool(new SpellSchoolDefinition { Id = "audit_empty_school", Name = "空派系", Glyph = "空" }); emptySchool.Register();
 				MethodInfo getVis = typeof(MagicUI).GetMethod("GetVisibleSchools", BindingFlags.Static | BindingFlags.NonPublic); SpellSchool[] vis = (SpellSchool[])getVis.Invoke(null, null);
 				bool emptyHidden = !vis.Any(s => s.Id == "audit_empty_school") && vis.All(s => MagicSpellCatalog.All().Any(d => d != null && !d.HiddenFromBook && string.Equals(SpellSchoolRegistry.NormalizeId(d.SchoolId), SpellSchoolRegistry.NormalizeId(s.Id), StringComparison.OrdinalIgnoreCase)));
 				emptySchool.Unregister(); MethodInfo sortM = typeof(MagicUI).GetMethod("SortSpells", BindingFlags.Static | BindingFlags.NonPublic);
@@ -354,7 +355,7 @@ namespace MagicEdition.Gameplay
 				sfUp.SetValue(null, false); List<SpellDefinition> sortedLockedFirst = (List<SpellDefinition>)sortM.Invoke(null, new object[] { MagicSpellCatalog.All().Where(d => d != null && !d.HiddenFromBook) });
 				bool lockedBefore = sortedLockedFirst.FindIndex(d => d.Id == "magic_edition:meteor") < sortedLockedFirst.FindIndex(d => d.Id == "magic_edition:fireball");
 				sfUp.SetValue(null, true); sfEx.SetValue(null, true); sfAlpha.SetValue(null, true);
-				bool artReady = ModArtRegistry.GetArtById(MagicContent.IceWallArtId) != null;
+				bool artReady = ModArtRegistry.GetArtById(ExampleFixtures.IceWallArtId) != null;
 				Check("G06 empty school hidden, default/exclusive/alpha/unlock sorting toggles, ice wall art registered", emptyHidden && exFirst && normalAlpha && lockedBefore && artReady);
 
 				// G07 代码法术自定义释放规则/渲染覆盖：ReleaseMode 由 Spell 子类决定，CanReleaseAt/RenderRelease 被框架调用。
@@ -628,9 +629,27 @@ namespace MagicEdition.Gameplay
 					Check("U02 outside game opens Browse mode in 780x520 almanac panel", MagicUI.IsBookOpen && MagicUI.CurrentMode == MagicBookMode.Browse && book != null && book.Rect.Width == 780 && book.Rect.Height == 520);
 					if (book == null) return;
 					book.Move(10, 10); int ox = book.Rect.X, oy = book.Rect.Y;
-					UiClick(ox + MagicUI.SchoolX + 1 * (MagicUI.SchoolBtnW + MagicUI.SchoolGap) + MagicUI.SchoolBtnW / 2f, oy + MagicUI.SchoolY + MagicUI.SchoolH / 2f);
-					Check("U03 school slot click (Fire) filters spells and selects first detail", (string)UiField("sSelectedSchoolId") == "fire" && (string)UiField("sSelectedSpellId") == "magic_edition:fireball");
+					UiClick(ox + MagicUI.SchoolX + 0 * (MagicUI.SchoolBtnW + MagicUI.SchoolGap) + MagicUI.SchoolBtnW / 2f, oy + MagicUI.SchoolY + MagicUI.SchoolH / 2f);
+					Check("U03 faction slot click (Fire) filters spells and selects first detail", (string)UiField("sSelectedSchoolId") == "fire" && (string)UiField("sSelectedSpellId") == "magic_edition:fireball");
 					drawErr += DrawSmoke();
+					// U03b 浏览页只渲染「至少遇到过一个该派系法术」的派系；其它模式仅过滤空派系/隐藏载体。
+					MethodInfo getVisSchools = typeof(MagicUI).GetMethod("GetVisibleSchools", BindingFlags.Static | BindingFlags.NonPublic);
+					string probeId = "magic_edition:u03b_earth_probe";
+					Func<string[]> visIds = delegate() { return ((SpellSchool[])getVisSchools.Invoke(null, null)).Select(s => s.Id).ToArray(); };
+					bool earthHiddenBefore = !visIds().Contains("earth");
+					SpellDefinition earthProbe = new SpellDefinition { Id = probeId, Name = "土系探测法术", SchoolId = "earth", School = SpellSchoolKind.Arcane, UnlockCondition = MagicUnlockConditions.KillZombies(100000) };
+					MagicSpellCatalog.Register(earthProbe); dummies.Add(probeId);
+					bool lockedEarthStillHidden = !visIds().Contains("earth");
+					MagicUI.OpenBook(MagicBookMode.Select);
+					bool otherModeShowsEarth = visIds().Contains("earth");
+					MagicUI.OpenBook(MagicBookMode.Browse);
+					bool browseHidesEarthAgain = !visIds().Contains("earth");
+					MagicProfileStore.Current.EncounteredSpells.Add(probeId);
+					bool encounteredEarthVisible = visIds().Contains("earth");
+					drawErr += DrawSmoke();
+					MagicProfileStore.Current.EncounteredSpells.Remove(probeId);
+					MagicUI.OpenBook(MagicBookMode.Browse);
+					Check("U03b Browse hides schools with no encountered spell; other modes show non-empty schools; encounter reveals school", earthHiddenBefore && lockedEarthStillHidden && otherModeShowsEarth && browseHidesEarthAgain && encounteredEarthVisible && !visIds().Contains("earth"));
 					float meteorX = ox + MagicUI.SplitGridX + 1 * (MagicUI.SplitBtnW + MagicUI.SplitGapX) + MagicUI.SplitBtnW / 2f, meteorY = oy + MagicUI.SplitTop + MagicUI.SplitBtnH / 2f;
 					UiClick(meteorX, meteorY);
 					Check("U04 locked spell occupies slot; selecting it neither unlocks nor adds", (string)UiField("sSelectedSpellId") == "magic_edition:meteor" && !MagicProfileStore.Current.IsUnlocked(MagicSpellCatalog.Get("magic_edition:meteor")));
@@ -770,7 +789,9 @@ namespace MagicEdition.Gameplay
 						SpellDefinition d = new SpellDefinition { Id = "magic_edition:uipage" + i, Name = "分页测试法术" + i, SchoolId = "fire", School = SpellSchoolKind.Fire, UnlockCondition = MagicUnlockConditions.Always() };
 						MagicSpellCatalog.Register(d); dummies.Add(d.Id);
 					}
-					UiClick(ox + MagicUI.SchoolX + 1 * (MagicUI.SchoolBtnW + MagicUI.SchoolGap) + MagicUI.SchoolBtnW / 2f, oy + MagicUI.SchoolY + MagicUI.SchoolH / 2f);
+					SpellSchool[] u10Schools = (SpellSchool[])typeof(MagicUI).GetMethod("GetVisibleSchools", BindingFlags.Static | BindingFlags.NonPublic).Invoke(null, null);
+					int fireIdx = Array.FindIndex(u10Schools, s => s.Id == "fire");
+					UiClick(ox + MagicUI.SchoolX + fireIdx * (MagicUI.SchoolBtnW + MagicUI.SchoolGap) + MagicUI.SchoolBtnW / 2f, oy + MagicUI.SchoolY + MagicUI.SchoolH / 2f);
 					int fireCount = MagicSpellCatalog.All().Count(d => !d.HiddenFromBook && d.SchoolId == "fire");
 					// 法术列表：连续纵向滚动（无翻页）。拖动右侧原版风格白色滚动条到底，滚动量应等于内容高度-视口高度。
 					int expectedMaxSpell = 4 * MagicUI.SplitBtnH + 3 * MagicUI.SplitGapY - MagicUI.GridViewportH;
@@ -785,8 +806,9 @@ namespace MagicEdition.Gameplay
 					int scrollBack = (int)UiField("sSpellScroll");
 					if (wheel != null) wheel.Invoke(null, new object[] { -240 });
 					int scrollEnd = (int)UiField("sSpellScroll");
-					// 详情文本滚动：自然学派毒雾术介绍较长，右侧滚轮应产生非零滚动偏移。
-					UiClick(ox + MagicUI.SchoolX + 3 * (MagicUI.SchoolBtnW + MagicUI.SchoolGap) + MagicUI.SchoolBtnW / 2f, oy + MagicUI.SchoolY + MagicUI.SchoolH / 2f);
+					// 详情文本滚动：自然派系毒雾术介绍较长，右侧滚轮应产生非零滚动偏移。
+					int natureIdx = Array.FindIndex(u10Schools, s => s.Id == "nature");
+					UiClick(ox + MagicUI.SchoolX + natureIdx * (MagicUI.SchoolBtnW + MagicUI.SchoolGap) + MagicUI.SchoolBtnW / 2f, oy + MagicUI.SchoolY + MagicUI.SchoolH / 2f);
 					ModUIApi.HandlePointerMove(ox + 600, oy + 300);
 					if (wheel != null) wheel.Invoke(null, new object[] { -120 });
 					int detailScroll = (int)UiField("sDetailScroll");
@@ -796,11 +818,13 @@ namespace MagicEdition.Gameplay
 					int detailBeforeDrag = (int)UiField("sDetailScroll");
 					UiDrag(ox + 600, oy + 360, ox + 600, oy + 290, 7);
 					int detailAfterDrag = (int)UiField("sDetailScroll");
-					// 学派横向滑条拖动到右端。
+					// 派系横向滑条拖动到右端。
 					UiDrag(ox + 76 + 80, oy + 104, ox + MagicUI.BookW - 80, oy + 104);
 					int sScroll = (int)UiField("sSchoolScroll");
-					UiClick(ox + MagicUI.SchoolX + 7 * (MagicUI.SchoolBtnW + MagicUI.SchoolGap) - sScroll + MagicUI.SchoolBtnW / 2f, oy + MagicUI.SchoolY + MagicUI.SchoolH / 2f);
-					Check("U10 continuous spell/detail scroll + text-area drag + school horizontal scroll work, bars timed", fireCount >= 10 && expectedMaxSpell > 0 && scrollSpell == expectedMaxSpell && scrollBack < scrollSpell && scrollEnd == expectedMaxSpell && spellBarUntil > 0 && detailScroll > 0 && detailBarUntil > 0 && detailAfterDrag > detailBeforeDrag && sScroll > 0 && (string)UiField("sSelectedSchoolId") == "storm");
+					SpellSchool[] visSchools = (SpellSchool[])typeof(MagicUI).GetMethod("GetVisibleSchools", BindingFlags.Static | BindingFlags.NonPublic).Invoke(null, null);
+					int lastIdx = visSchools.Length - 1;
+					UiClick(ox + MagicUI.SchoolX + lastIdx * (MagicUI.SchoolBtnW + MagicUI.SchoolGap) - sScroll + MagicUI.SchoolBtnW / 2f, oy + MagicUI.SchoolY + MagicUI.SchoolH / 2f);
+					Check("U10 continuous spell/detail scroll + text-area drag + school horizontal scroll work, bars timed [schools=" + string.Join(",", visSchools.Select(s => s.Id)) + " sel=" + UiField("sSelectedSchoolId") + " fire=" + fireCount + " maxSpell=" + expectedMaxSpell + " scroll=" + scrollSpell + "/" + scrollBack + "/" + scrollEnd + " detail=" + detailScroll + "/" + detailBeforeDrag + "/" + detailAfterDrag + " sScroll=" + sScroll + "]", fireCount >= 10 && expectedMaxSpell > 0 && scrollSpell == expectedMaxSpell && scrollBack < scrollSpell && scrollEnd == expectedMaxSpell && spellBarUntil > 0 && detailScroll > 0 && detailBarUntil > 0 && detailAfterDrag > detailBeforeDrag && sScroll > 0 && (string)UiField("sSelectedSchoolId") == visSchools[lastIdx].Id);
 					// 左下角「排序」弹出列表：解锁在前↔在后、字母正序↔倒序、专属排序↔正常排序；点击只切换状态，列表保持打开，点击外部关闭并重置默认。
 					ModUIRect sortBtn = MagicUI.GetSortButtonRect(ox, oy); UiClick(sortBtn.X + sortBtn.Width / 2f, sortBtn.Y + sortBtn.Height / 2f);
 					ModPopupMenuHandle sortPopup = ModUIApi.GetActivePopupMenu();

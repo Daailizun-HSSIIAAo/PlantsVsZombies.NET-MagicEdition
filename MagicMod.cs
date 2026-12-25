@@ -31,6 +31,7 @@ namespace MagicEdition
 				try { if (File.Exists(MagicProfileStore.OverridePath)) File.Delete(MagicProfileStore.OverridePath); } catch { }
 			}
 			MagicContent.Initialize(dir);
+			MagicSchools.RegisterAll();
 			// 读取/初始化进度（真实存档位于 userdata；verify 使用临时隔离路径，不污染玩家）。
 			MagicProfileStore.Reload();
 			MagicGameplay.BindEvents();

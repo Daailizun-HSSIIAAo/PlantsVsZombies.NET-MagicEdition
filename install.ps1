@@ -58,12 +58,14 @@ if (-not (Test-Path $refsDll)) {
     Write-Host "Prepared compile reference -> $refsDll"
 }
 
-dotnet build (Join-Path $here 'MagicEdition.csproj') -c Release -v q -m:1 -p:UseSharedCompilation=false
+dotnet build (Join-Path $here 'MagicEdition.sln') -c Release -v q -m:1 -p:UseSharedCompilation=false
 if ($LASTEXITCODE -ne 0) { throw 'MagicEdition build failed' }
 $out = Join-Path $here 'bin\Release'
 foreach ($t in $targets) {
     $dest = Join-Path $t (Join-Path 'Mods' $modDirName)
     New-Item -ItemType Directory -Path $dest -Force | Out-Null
+    Copy-Item (Join-Path $out 'MagicLib.dll') $dest -Force
+    Copy-Item (Join-Path $out 'MagicLib.pdb') $dest -Force -ErrorAction SilentlyContinue
     Copy-Item (Join-Path $out 'MagicEdition.dll') $dest -Force
     Copy-Item (Join-Path $out 'MagicEdition.pdb') $dest -Force -ErrorAction SilentlyContinue
     Copy-Item (Join-Path $out 'MagicEdition.deps.json') $dest -Force -ErrorAction SilentlyContinue

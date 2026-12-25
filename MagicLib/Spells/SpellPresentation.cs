@@ -7,7 +7,7 @@ using Sexy;
 
 namespace MagicEdition.Spells
 {
-	/// <summary>学派按钮渲染上下文：学派注册的 RenderButton 可完全自定义按钮的绘制（卡槽外形、图案、文字、动画状态均可）。</summary>
+	/// <summary>派系按钮渲染上下文：派系注册的 RenderButton 可完全自定义按钮的绘制（卡槽外形、图案、文字、动画状态均可）。</summary>
 	public sealed class SpellSchoolButtonContext
 	{
 		public ModUIRect Rect;
@@ -28,7 +28,7 @@ namespace MagicEdition.Spells
 		public bool IsDetail;
 	}
 
-	/// <summary>法术图像来源：纯绘制委托（自行绘制）或已注册美术/原版图集 Id（单纯一张图片）；为空则由学派默认图像兜底。</summary>
+	/// <summary>法术图像来源：纯绘制委托（自行绘制）或已注册美术/原版图集 Id（单纯一张图片）；为空则由派系默认图像兜底。</summary>
 	public sealed class SpellImageDefinition
 	{
 		public string ArtId = string.Empty;
@@ -41,13 +41,15 @@ namespace MagicEdition.Spells
 		public static SpellImageDefinition Atlas(string theImageId) { return new SpellImageDefinition { AtlasImageId = theImageId ?? string.Empty }; }
 	}
 
-	/// <summary>学派数据载体：Id/名称/配色/纹章等；具体绘制行为由抽象类 SpellSchool 的子类实现。</summary>
+	/// <summary>派系数据载体：Id/名称/配色/纹章等；具体绘制行为由抽象类 SpellSchool 的子类实现。</summary>
 	public sealed class SpellSchoolDefinition
 	{
 		public string OwnerId = string.Empty;
 		public string Id = string.Empty;
 		public string Name = string.Empty;
 		public string Description = string.Empty;
+		/// <summary>可选派系分组（例如「四元素」「时空」）；为空表示独立派系。</summary>
+		public string Group = string.Empty;
 		public string Glyph = "✦";
 		public SexyColor Accent = new SexyColor(160, 130, 255);
 		public SexyColor AccentDark = new SexyColor(52, 38, 88);
@@ -55,7 +57,7 @@ namespace MagicEdition.Spells
 	}
 
 	/// <summary>
-	/// 抽象学派类：与 Spell 对应，子类继承后实现 RenderButton（学派卡槽按钮如何显示）与 RenderDefaultSpellImage（学派默认法术图/未设置图片的法术兜底）。
+	/// 抽象派系类：与 Spell 对应，子类继承后实现 RenderButton（派系卡槽按钮如何显示）与 RenderDefaultSpellImage（派系默认法术图/未设置图片的法术兜底）。
 	/// </summary>
 	public abstract class SpellSchool
 	{
@@ -69,14 +71,15 @@ namespace MagicEdition.Spells
 		public string OwnerId { get { return this.Definition.OwnerId; } }
 		public string Name { get { return this.Definition.Name; } }
 		public string Description { get { return this.Definition.Description; } }
+		public string Group { get { return this.Definition.Group; } }
 		public string Glyph { get { return this.Definition.Glyph; } }
 		public SexyColor Accent { get { return this.Definition.Accent; } }
 		public SexyColor AccentDark { get { return this.Definition.AccentDark; } }
 		public SexyColor Panel { get { return this.Definition.Panel; } }
 
-		/// <summary>抽象函数 1：绘制学派卡槽按钮；按钮外形、图案、文字、选中/悬停状态均由学派自定义。</summary>
+		/// <summary>抽象函数 1：绘制派系卡槽按钮；按钮外形、图案、文字、选中/悬停状态均由派系自定义。</summary>
 		public abstract void RenderButton(SpellSchoolButtonContext context);
-		/// <summary>抽象函数 2：绘制学派默认法术图像（法术未设图片时用于按钮框与详情大图）。</summary>
+		/// <summary>抽象函数 2：绘制派系默认法术图像（法术未设图片时用于按钮框与详情大图）。</summary>
 		public abstract void RenderDefaultSpellImage(SpellImageContext context);
 		/// <summary>可选：详情大图的默认画法；默认转发到 RenderDefaultSpellImage。</summary>
 		public virtual void RenderDefaultSpellDetailImage(SpellImageContext context) { this.RenderDefaultSpellImage(context); }

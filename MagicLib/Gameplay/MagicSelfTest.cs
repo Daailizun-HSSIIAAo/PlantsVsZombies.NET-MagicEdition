@@ -8,6 +8,7 @@ using System.Runtime.Serialization;
 using System.Text;
 using Lawn.Modding;
 using MagicEdition.Spells;
+using MagicEdition.Tests;
 using Newtonsoft.Json.Linq;
 
 namespace MagicEdition.Gameplay
@@ -126,6 +127,7 @@ namespace MagicEdition.Gameplay
 			try
 			{
 				InitTypes();
+				MagicEdition.Tests.ExampleFixtures.Register();
 				MagicProfileStore.UsePathForTests(Path.Combine(Path.GetTempPath(), "magic_selftest_profile_" + System.Diagnostics.Process.GetCurrentProcess().Id + ".json"));
 				ContentTests(); FormulaStatResourceTests(); QueryTests(); CastInterceptorTests(); FireballReactionTests(); PoisonTests(); SummonTests(); TrapTests();
 				MeteorTests(); CurseTests(); ChainTests(); CoinWeatherTests(); ObstacleTests(); ChargedTests(); AutoCastPolicyTests(); 				MagicSelfTestUi.CodeSpellTests(); MagicSelfTestUi.AuditTests(); MagicSelfTestUi.GoalRoundTests(); MagicSelfTestUi.BindingTests(); MagicSelfTestUi.ProfileTests(); SnapshotTests(); PendingQueueTests(); ModConfigAndRenderOrderTests();
@@ -154,14 +156,14 @@ namespace MagicEdition.Gameplay
 				Check("A05 effects/lifecycle/owner/data-driven", all.All(d => d.Effect != null && d.Lifecycle != null && d.OwnerId == MagicContent.Owner && d.IsDataDriven && !string.IsNullOrEmpty(d.SourceJson)));
 				Check("A06 visible names/descriptions localized", all.Where(d => !d.HiddenFromBook).All(d => !d.Name.StartsWith("spell.") && !d.Description.StartsWith("spell.") && d.Description.Length > 8));
 				Check("A07 global SpellAttribute removed; spells own their scaling data", typeof(SpellDefinition).GetProperty("Attributes") == null && typeof(SpellDefinition).GetProperty("UpgradeAttributeIds") == null && SpellFormula.Evaluate("2 * level", new SpellFormulaContext { Spell = new SpellContext { Cast = new SpellCast { Level = 3 } } }) == 6f);
-				Check("A08 statuses/reactions/custom content registered", ModStatusRegistry.GetStatusDefinition("magic_edition:burn") != null && ModStatusRegistry.GetStatusDefinition("magic_edition:cursed") != null && ReactionRegistry.GetRules().Length >= 3 && MagicContent.MageSunflowerSeedType >= 100 && ModGridItemApi.GetGridItemDefinition("magic_edition:ice_wall") != null && ModGridItemApi.GetGridItemDefinition("magic_edition:portal_tombstone") != null && ModCoinApi.GetCoinDefinition("magic_edition:sun_drop") != null && ModContentRegistry.GetZombieArchetypeId("magic_edition:summoned_zombie") > 0);
+				Check("A08 statuses/reactions/custom content registered", ModStatusRegistry.GetStatusDefinition("magic_edition:burn") != null && ModStatusRegistry.GetStatusDefinition("magic_edition:cursed") != null && ReactionRegistry.GetRules().Length >= 3 && ExampleFixtures.MageSunflowerSeedType >= 100 && ModGridItemApi.GetGridItemDefinition("magic_edition:ice_wall") != null && ModGridItemApi.GetGridItemDefinition("magic_edition:portal_tombstone") != null && ModCoinApi.GetCoinDefinition("magic_edition:sun_drop") != null && ModContentRegistry.GetZombieArchetypeId("magic_edition:summoned_zombie") > 0);
 				SpellDefinition fb = MagicSpellCatalog.Get("magic_edition:fireball");
 				Check("A09 fireball doc spec", fb.Targeting == SpellTargetingMode.PointAndEntity && fb.Lifecycle.Mode == SpellLifecycleMode.Delayed && fb.Lifecycle.DelayedTicks == 20 && fb.CooldownTicks == 120 && fb.Query is SpatialQuery);
 				Check("A10 future schema rejected", MagicContentLoader.LoadJson("{\"schemaVersion\":99,\"spells\":[]}", "t").Errors.Count > 0);
 				MagicLoadReport old = MagicContentLoader.LoadJson("{\"spells\":[{\"id\":\"legacy\",\"targetingMode\":\"point\",\"effects\":[{\"op\":\"damage\",\"amount\":\"5\"}]}]}", "old");
 				Check("A11 schema v0 migration loads", old.Errors.Count == 0 && MagicSpellCatalog.Get("legacy") != null);
 				MagicSpellCatalog.RemoveByOwner(MagicContent.Owner);
-				MagicContent.Initialize(MagicContent.ModDirectory);
+				ExampleFixtures.Register();
 				Check("A12 catalog reload clean", MagicContent.LoadReport.Errors.Count == 0 && MagicSpellCatalog.Get("legacy") == null && MagicSpellCatalog.All().Length == 18);
 				// A13 重进游戏/重载清理后仍能按本地化目录（Mods/魔法版 对应 mod.json id=magic_edition）重新解析并注册冰墙贴图。
 				Type guardType = typeof(ModArtRegistry).Assembly.GetType("Lawn.Modding.ModResourceGuard");
@@ -170,9 +172,9 @@ namespace MagicEdition.Gameplay
 				string expectedDir = Path.GetFullPath(MagicContent.ModDirectory).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
 				string actualDir = string.IsNullOrEmpty(resolvedDir) ? string.Empty : Path.GetFullPath(resolvedDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
 				ModArtRegistry.RemoveArtsByOwner(MagicContent.Owner);
-				bool artRemoved = ModArtRegistry.GetArtById(MagicContent.IceWallArtId) == null;
-				MagicContent.Initialize(MagicContent.ModDirectory);
-				ModArtDefinition reArt = ModArtRegistry.GetArtById(MagicContent.IceWallArtId);
+				bool artRemoved = ModArtRegistry.GetArtById(ExampleFixtures.IceWallArtId) == null;
+				ExampleFixtures.Register();
+				ModArtDefinition reArt = ModArtRegistry.GetArtById(ExampleFixtures.IceWallArtId);
 				string iceWallFile = Path.Combine(MagicContent.ModDirectory, "art", "images", "ice_wall.png");
 				Check("A13 ice wall art resolves localized MOD dir and re-registers after unload [dir=" + resolvedDir + "]", artRemoved && reArt != null && reArt.OwnerId == MagicContent.Owner && reArt.Path == "ice_wall.png" && File.Exists(iceWallFile) && string.Equals(actualDir, expectedDir, StringComparison.OrdinalIgnoreCase));
 			});
@@ -332,7 +334,7 @@ namespace MagicEdition.Gameplay
 				SpellSystem.Tick(b, 20);
 				Check("E03 delayed AoE: z1/z2 500-60=440, far z3 untouched, expired", HP(z1) == 440 && HP(z2) == 440 && HP(z3) == 500 && SpellSystem.GetActiveCasts(b).Length == 0);
 				Check("E04 burn status persisted flag", ModStatusRegistry.HasStatus(z1, "magic_edition:burn") && ModStatusRegistry.GetStatusDefinition("magic_edition:burn").PersistAcrossSave);
-				Check("E04b ice bind status persisted flag", ModStatusRegistry.GetStatusDefinition(MagicContent.IceBindStatusId) != null && ModStatusRegistry.GetStatusDefinition(MagicContent.IceBindStatusId).PersistAcrossSave);
+				Check("E04b ice bind status persisted flag", ModStatusRegistry.GetStatusDefinition(ExampleFixtures.IceBindStatusId) != null && ModStatusRegistry.GetStatusDefinition(ExampleFixtures.IceBindStatusId).PersistAcrossSave);
 				Check("E05 vfx + cooldown remains", SpellSystem.GetVisuals(b).Any(v => v.VfxId == "fx_fireball_impact") && SpellSystem.GetCooldownRemainingFor(b, fb) == 100);
 				int rBefore = ReactionRegistry.TotalReactionsTriggered; int sunBefore = ModSceneQuery.Sun(b);
 				SpellCast frostCast; SpellDefinition frost = MagicSpellCatalog.Get("magic_edition:frost_nova");
@@ -494,11 +496,11 @@ namespace MagicEdition.Gameplay
 				Check("M04 purify removes custom obstacle, charges125", pur && ModGridItemApi.Count(b) == 0 && it.IsDead && ModSceneQuery.Sun(b) == sb - 125);
 				SpellBoard sbp = new SpellBoard(b); Check("M05 CanPlaceObstacleAt bounds and freed cell", sbp.CanPlaceObstacleAt(1, 4) && sbp.CanPlaceObstacleAt(1, 3) && !sbp.CanPlaceObstacleAt(-1, 0) && !sbp.CanPlaceObstacleAt(1, 9));
 				// M06 冰墙贴图绘制矩形严格等于所属格子的完整像素矩形（行/列参数顺序一致，不受物品默认 72×76 尺寸影响）。
-				object bb = NewBoard(100); ModGridItem wallItem = ModGridItemApi.Spawn(bb, MagicContent.IceWallId, 3, 1);
+				object bb = NewBoard(100); ModGridItem wallItem = ModGridItemApi.Spawn(bb, ExampleFixtures.IceWallId, 3, 1);
 				int ex, ey, ew, eh; ModNativeWorldApi.GetCellBounds(bb, 1, 3, out ex, out ey, out ew, out eh);
 				int dx = 0, dy = 0, dw = 0, dh = 0; bool hasDrawRect = wallItem != null && IceWallBehaviour.TryGetDrawBounds(wallItem, out dx, out dy, out dw, out dh);
 				bool drawRectOk = hasDrawRect && dx == ex && dy == ey && dw == ew && dh == eh && ew > 0 && eh > 0 && (ew != wallItem.Width || eh != wallItem.Height);
-				ModGridItemDefinition wallDef = ModGridItemApi.GetGridItemDefinition(MagicContent.IceWallId);
+				ModGridItemDefinition wallDef = ModGridItemApi.GetGridItemDefinition(ExampleFixtures.IceWallId);
 				bool fallbackRectOk = wallDef != null && wallDef.Behaviour != null && wallDef.Behaviour is IceWallBehaviour && wallItem != null && drawRectOk && (int)wallItem.X == ModNativeWorldApi.GridToDesignX(bb, 3, 1) && (int)wallItem.Y == ModNativeWorldApi.GridToDesignY(bb, 3, 1);
 				Check("M06 ice wall draw bounds equal full cell bounds (row/col order) [cell=" + ex + "," + ey + "," + ew + "," + eh + " draw=" + dx + "," + dy + "," + dw + "," + dh + "]", fallbackRectOk);
 				SpellSystem.ClearBoard(b); SpellSystem.ClearBoard(bb);
@@ -582,7 +584,7 @@ namespace MagicEdition.Gameplay
 				Check("Q03 snapshot size/fields reasonable", json.Length > 100 && json.Length < 64 * 1024 && json.Contains("\"casts\"") && json.Contains("\"autoCasts\"") && json.Contains("\"cooldowns\"") && json.Contains("\"charges\"") && json.Contains("\"resources\""));
 				object dst = NewBoard(10); MagicGameplay.SetObservedBoardForTests(dst); AddPlant(dst, 300, 1, 2, 220, 200, 2001); object d1 = AddZombie(dst, 500, 1, 400, 200, 2002); object d2 = AddZombie(dst, 500, 1, 440, 200, 2003);
 				// 模拟引擎 v4 先恢复了自定义格位物品（传送门）及其 OnSpawn 自动施法；法术运行态再从 Board KV 还原。
-				ModGridItemApi.Spawn(dst, MagicContent.PortalTombstoneId, 4, 1);
+				ModGridItemApi.Spawn(dst, ExampleFixtures.PortalTombstoneId, 4, 1);
 				string err; bool restored = MagicGameplay.RestoreRuntimeSnapshot(dst, json, out err);
 				SpellCast[] act = SpellSystem.GetActiveCasts(dst);
 				Check("Q04 restore succeeds, 4 active casts", restored && act.Length == 4 && string.IsNullOrEmpty(err));

@@ -128,13 +128,11 @@ namespace MagicEdition.Spells
 					case SpellEntityKind.GridItem:
 						if (this.GridItem != null)
 						{
-							// 冰墙实际按所属格子的完整像素矩形绘制（贴图拉伸到整格），视觉边界应取绘制矩形而不是物品默认尺寸。
-							int dx, dy, dw, dh;
-							if (string.Equals(this.GridItem.DefinitionId, MagicEdition.Gameplay.MagicContent.IceWallId, StringComparison.OrdinalIgnoreCase)
-								&& MagicEdition.Gameplay.IceWallBehaviour.TryGetDrawBounds(this.GridItem, out dx, out dy, out dw, out dh) && dw > 0 && dh > 0)
-								theBounds = ModVisualBounds.FromLTRB(dx, dy, dx + dw, dy + dh);
-							else
-								theBounds = ModVisualBoundsApi.GetGridItemBounds(this.GridItem);
+							// 具体内容可通过通用钩子覆盖视觉边界（例如整格拉伸的自定义物品）；库不硬编码任何具体物品。
+							ModVisualBounds? overrideBounds = MagicEdition.Gameplay.MagicContent.GridItemVisualBoundsOverride != null ? MagicEdition.Gameplay.MagicContent.GridItemVisualBoundsOverride(this.GridItem) : null;
+							theBounds = overrideBounds.HasValue && overrideBounds.Value.IsValid
+								? overrideBounds.Value
+								: ModVisualBoundsApi.GetGridItemBounds(this.GridItem);
 						}
 						else if (this.VanillaItem is ModNativeGridItemHandle) theBounds = ModVisualBoundsApi.GetNativeGridItemBounds((ModNativeGridItemHandle)this.VanillaItem);
 						break;

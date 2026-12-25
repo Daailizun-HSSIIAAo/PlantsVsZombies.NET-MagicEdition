@@ -1,10 +1,16 @@
 # 魔法版 · 法术系统 Mod（magic_edition）
 
-PlantsVsZombies.NET 的数据驱动法术系统 MOD：提供 18 个法术、8 个学派、图鉴与法术书界面、
-元素反应、自动施法、对象绑定与跨关卡进度存档，并通过 JSON 与 C# API 支持第三方扩展。
+PlantsVsZombies.NET 的数据驱动法术系统 MOD。仓库分为两部分：
 
-本仓库只包含 MOD 自身源码、配置与自绘贴图；运行需要 PlantsVsZombies.NET 宿主
-（.NET Core 3.1，提供 `LAWN.dll` / `LAWN.exe` 与通用 MOD API），不含宿主源码或原版游戏素材。
+- **`MagicLib`（库，不含任何具体内容）**：法术定义/实例、四轴施法谱系、查询语言、效果图、
+  释放预览、资源/属性公式、拦截器、元素反应、自动施法与对象绑定、图鉴与法术书 UI、
+  跨关卡进度存档等通用 API。
+- **`MagicEdition`（改版核心，具体内容）**：注册 15 个派系及对应的卡槽按钮/默认法术图绘制，
+  提供 `spells.json` / `loc.json` 数据入口与 MOD 生命周期接线。**当前不内置任何示例法术**，
+  由开发者自行加入；历史 18 个示例法术完整备份在 `Backup/ExampleSpells/`。
+
+运行需要 PlantsVsZombies.NET 宿主（.NET Core 3.1，提供 `LAWN.dll` / `LAWN.exe`
+与通用 MOD API），本仓库不含宿主源码或原版游戏素材。
 
 ---
 
@@ -40,7 +46,8 @@ cd 'D:\PlantsVsZombies.NET\DotNETPvZ_DX_PC\bin\Release\netcoreapp3.1'
 .\LAWN.exe --magic-selftest   # 魔法版专项自检
 ```
 
-当前结果：`--mod-verify` PASS，`--magic-selftest` **230 passed, 0 failed**。
+当前结果：`--mod-verify` PASS，`--magic-selftest` **232 passed, 0 failed**（自检通过
+`MagicLib/Tests/Fixtures/` 中嵌入的历史示例法术夹具运行，不向实际游戏注册任何示例法术）。
 报告输出至 `mod_verify_report.txt` 与 `Mods\魔法版\magic_selftest_report.txt`。
 内容加载有错误时会在启动时自动弹出诊断面板，也可用 **F8** 手动开关。
 
@@ -48,16 +55,17 @@ cd 'D:\PlantsVsZombies.NET\DotNETPvZ_DX_PC\bin\Release\netcoreapp3.1'
 
 | 场景 | 入口 | 行为 |
 |---|---|---|
-| 局外 | **B** 键或菜单「魔法版 · 法术图鉴」 | 浏览模式：查看全部法术、解锁条件与进度 |
+| 局外 | **B** 键或菜单「魔法版 · 法术图鉴」 | 浏览模式：查看已遭遇法术、解锁条件与进度 |
 | 选卡界面 | 模仿者按钮正下方的「法术选择」 | 选择模式：最多选 6 个已解锁法术带入本关 |
 | 关卡内 | 右下角「释放法术」按钮或 **B** 键 | 释放模式：点击法术直接释放或进入选点/选目标 |
 
-- **浏览模式**：顶部一排学派卡槽可横向滑动，点击筛选该学派；左侧法术网格连续纵向滚动；
-  右侧详情显示大图、名称、学派、介绍、消耗、冷却、目标类型与解锁进度。未解锁法术显示
+- **浏览模式**：顶部一排派系卡槽可横向滑动，点击筛选该派系；**只有至少遇到过一个该派系
+  法术时才渲染该派系卡槽**（其它模式仅过滤空派系与隐藏载体）。左侧法术网格连续纵向滚动；
+  右侧详情显示大图、名称、派系、介绍、消耗、冷却、目标类型与解锁进度。未解锁法术显示
   `?` 占位，不泄露名称、图片与介绍。
 - **选择模式**：点击法术按钮切换是否带入（`✓` 标记），配置保存在进度存档。非玩家可用
   法术不可选入。
-- **释放模式**：单页展示本关已带入的法术，不打开详情。无目标法术（如阳光雨）点击即释放；
+- **释放模式**：单页展示本关已带入的法术，不打开详情。无目标法术点击即释放；
   需要位置或目标的法术进入选点/选目标叠层，实时高亮棋子、实体与范围圈，并显示当前
   不可释放的原因。点击位置/目标释放；右上角「✕ 取消选择」按钮支持触摸/点击，桌面另支持
   右键 / B / Esc 取消。
@@ -67,61 +75,41 @@ cd 'D:\PlantsVsZombies.NET\DotNETPvZ_DX_PC\bin\Release\netcoreapp3.1'
 
 ---
 
-## 2. 内容与解锁
+## 2. 派系与内容
 
-### 2.1 解锁条件
+### 2.1 已注册的 15 个派系
+
+改版核心在 `Gameplay/MagicPresentation.cs` 的 `MagicSchools.RegisterAll()` 中注册下列
+派系（顺序即浏览页默认展示顺序），名称/简介/字形可在 `loc.json` 中覆盖；新增派系只需
+追加定义或继承 `SpellSchool` 调用 `.Register()`。
+
+| 分组 | 派系 Id | 显示名 |
+|---|---|---|
+| 四元素 | `earth` / `water` / `fire` / `wind` | 土 / 水 / 火 / 风 |
+| 时空 | `time` / `space` | 时间 / 空间 |
+| 独立派系 | `flesh` / `plague` / `undead` / `holy_light` | 血肉派系 / 疫病派系 / 亡灵派系 / 圣光派系 |
+| 独立派系 | `arcane` / `curse` / `mind` / `thunder` / `physical` | 奥术派系 / 诅咒派系 / 心灵派系 / 雷霆派系 / 物理派系 |
+
+**核心 `spells.json` 当前 `spells: []`，不注册任何示例法术**；旧的 18 个示例法术、
+自定义植物/格位物品/金币与对应源码均完整备份于 `Backup/ExampleSpells/`，需要时可按
+`spells.json` 的 `schemaVersion: 1` 格式加入或复用。
+
+### 2.2 解锁与遭遇
 
 解锁状态由玩家统计与每张法术自己的 `unlock` 条件实时计算，达成后自动解锁，无需消耗货币。
 击杀数由 `ModLevelEventApi.ZombieDied` 累计，通关由 `LevelWon` 记录，施法次数由
-`SpellCastCompleted` 累计。
+`SpellCastCompleted` 累计。可用条件工厂见 `MagicUnlockConditions`（`Always` /
+`KillZombies` / `ClearLevel` / `Wins` / `CastCount` / `All` / `Any` / 自定义谓词）。
 
-| 条件 | 法术 |
-|---|---|
-| 初始解锁 | 火球术、毒雾术、冰墙术、冰霜新星、阳光雨、血祭 |
-| 累计击杀 10 | 尖刺陷阱 |
-| 累计击杀 15 | 点金术 |
-| 累计击杀 20 | 法术汲取 |
-| 累计击杀 25 | 唤灵墓碑 |
-| 累计击杀 30 | 诅咒术 |
-| 累计击杀 60 | 陨石术 |
-| 通关第 2 关 | 净化术 |
-| 通关第 3 关 | 闪电链 |
-| 通关第 4 关 | 召唤阵 |
-| 通关第 6 关 | 奥术充能 |
+非玩家可用的法术（植物/僵尸/特殊专属）不配置解锁条件，在游戏内遇到并使用后记录于
+Profile 的 `EncounteredSpells`。浏览页据此只渲染「至少遇到过一个该派系法术」的派系。
 
-非玩家可用的法术（植物/僵尸/特殊专属）不配置解锁条件，在游戏内遇到并使用后自动解锁，
-记录于 Profile 的 `EncounteredSpells`。
+### 2.3 基础资源、状态与反应
 
-### 2.2 法术一览
-
-| 法术 | 目标 | 生命周期 / 轨迹 | 归属 | 消耗 | 效果 |
-|---|---|---|---|---|---|
-| 火球术 | PointAndEntity | 延迟 20t → 瞬时 | Location | 阳光 150 / CD 120t | AoE `48×(1+0.25×level)`，灼烧 |
-| 毒雾术 | Point | Duration `300×(1+0.25×max(0,level-1))` / 25t | Location | 阳光 175 / CD 180t | 区域中毒 DoT + 减速 |
-| 冰墙术 | Point | Instant / 永久局内 | Location | 阳光 50 / CD 80t | 自定义格位物品；占格互斥、挡种植；僵尸贴墙冰缚并磨损冰墙；可净化/摧毁 |
-| 尖刺陷阱 | Point | Triggered 休眠 / OnFire | Location | 充能 1（池 2）/ CD 40t | 僵尸入格触发 `46×(1+0.25×level)`，触发一次耗尽 |
-| 陨石术 | PointAndEntity | CastTime 120t | Caster | 阳光 250 / CD 300t | 吟唱可被打断并退款；大 AoE + 2 层灼烧 + 落点坑洞 |
-| 召唤阵 | Point | Repeating 100t×3 | Location | 充能 1（池 3）/ CD 60t | 每次生成 `magic_edition:summoned_zombie` |
-| 阳光雨 | None（全局） | Duration 200t / 20t | Board | 免费 / CD 360t | 随机格生成自定义阳光投影 `sun_drop` |
-| 血祭 | Entity（自身） | 瞬时 | Target | 生命 20% / CD 60t | 两阶段非致命抽血；伤害 = 实际支付生命 × 2，取最近敌方目标 |
-| 诅咒术 | Entity | Duration 250t / 25t | Target | 阳光 100 / CD 220t | 易伤 +25%；受击按 35% 伤害周期反弹附近另一敌人 |
-| 闪电链 | Entity（最近目标） | 瞬时 / 链式 | Caster | 阳光 200 / CD 120t | 最多 4 跳、每跳 `34×(1+0.25×level)` 伤害 + 麻痹 |
-| 法术汲取 | Entity（本行敌方子弹） | 瞬时 | Location | 阳光 75 / CD 90t | `And(Projectile fromZombie, Row aim)` 吸收并生成阳光投影 |
-| 点金术 | Entity（Coin 半径） | 瞬时 | Location | 阳光 100 / CD 45t | 收集范围内原版与自定义金币 |
-| 净化术 | Entity（GridItem 半径） | 瞬时 | Location | 阳光 125 / CD 90t | 移除范围内自定义/原版格位物品 |
-| 冰霜新星 | PointAndEntity | 瞬时 AoE | Location | 阳光 `75×(1-0.15×level)` / CD 80t | 范围冰伤 + 霜冻 |
-| 奥术充能 | PointAndEntity | Charged（3 层） | Location | 每次 30 魔力 / CD 20t | 满 3 层按锁定落点/目标自动释放 3 发 |
-| 唤灵墓碑 | Point | 放置格位物品 | Location | 阳光 125 / CD 120t | 放置传送门墓碑 |
-| 法师向日葵 | 自动施法 300t | — | Caster | 免费 | 自定义植物；每 300t(±30 抖动) 阳光不足或本行无敌人时施放「阳光爆发」(+50 阳光) |
-| 传送门墓碑 | 自动施法 400t×3 | — | Location | 无 | 自定义格位物品；每 400t 自位置出 1 僵尸，3 次后自毁 |
-
-隐藏载体法术：阳光爆发（植物专属）、传送门召唤（特殊专属）。
-
-### 2.3 状态与元素反应
-
-- 六种状态：灼烧、中毒、霜冻、诅咒、麻痹、守护；另有仅运行时生效的冰缚 `ice_bind`。
-- 三种反应：融化（火 + 冰 → 32 伤害）、超导（冰 + 雷 → 22 连锁）、超载（火 + 雷 → 42 爆发）。
-  同实体规则冷却 30~40t，每棋盘每 tick 最多 12 次触发，递归深度上限 4。
+`spells.json` 预置了一组通用引擎基础定义（非示例法术）：1 个资源（魔力，每 5 tick 恢复 1
+点，跨关卡保留）、6 种状态（灼烧、中毒、霜冻、诅咒、麻痹、守护）和 3 种反应（融化、超导、
+超载，同实体冷却 30~40t，每棋盘每 tick 最多 12 次触发，递归深度上限 4）。开发者可按需
+修改或扩充。
 
 ---
 
@@ -129,45 +117,53 @@ cd 'D:\PlantsVsZombies.NET\DotNETPvZ_DX_PC\bin\Release\netcoreapp3.1'
 
 ```text
 <仓库根目录>/
-├─ mod.json / MagicEdition.csproj / LICENSE / .gitignore / .gitattributes
+├─ mod.json / MagicEdition.sln / LICENSE / .gitignore / .gitattributes
 ├─ install.ps1                 构建与部署（-GameRoot 指定宿主）
 ├─ refs/                       本机编译引用 LAWN.dll（自动准备，不提交）
-├─ spells.json                 数据驱动内容：资源、状态、反应、法术、内容与附件
-├─ loc.json                    法术/状态/资源/反应文案（loc key）
-├─ art/images/ice_wall.png     冰墙自绘贴图
+├─ spells.json                 改版核心数据入口（当前 spells: []）
+├─ loc.json                    派系/界面/基础资源状态反应文案（loc key）
+├─ art/images/                 可选自绘贴图（选卡入口按钮背景等）
 ├─ MagicMod.cs                 入口、卸载清理、Board.SaveToFile 保存前快照补丁
-├─ Spells/                     法术系统公开 API（供第三方扩展）
-│  ├─ SpellTypes.cs            定义/实例/释放者/目标/属性/上下文/公式
-│  ├─ SpellTargets.cs          SpellTarget 广义实体联合、SpellCaster、选择器、SpellBoard
-│  ├─ SpellAbstraction.cs      代码法术 Spell、抽象学派 SpellSchool、渲染上下文
-│  ├─ SpellPreview.cs          释放预览范围圈与受影响圈样式及绘制
-│  ├─ SpellAttachments.cs      形态级法术绑定表
-│  ├─ SpellBindings.cs         通用对象绑定服务
-│  ├─ SpellEffects.cs          效果基类与全部内置效果
-│  ├─ SpellCosts.cs            消耗两阶段与全部内置消耗
-│  ├─ SpellSystem.cs           主流程、状态机、tick 管线、事件、冷却/充能
-│  ├─ SpellQuery.cs            可组合可序列化查询语言
-│  ├─ SpellRelease.cs / SpellBindings.cs  释放规则与对象绑定
-│  ├─ EffectGraph.cs           效果图节点与 JSON 解析/序列化
-│  ├─ JsonBehaviour.cs         植物/僵尸/子弹纯 JSON 行为脚本
-│  ├─ ResourcesStatsFormula.cs 通用资源、StatSystem、公式求值器
-│  ├─ SpellInterceptors.cs     六阶段拦截器管线
-│  ├─ SpellReactions.cs        元素标签/反应规则/防风暴
-│  ├─ SpellCurseEffect.cs      诅咒持续效果
-│  ├─ AutoCastAndPolicies.cs   自动施法、节流、AI 策略、Director
-│  ├─ SpellPresentation.cs     学派注册/按钮与默认图渲染委托、图片定义、解锁条件
-│  ├─ MagicContentLoader.cs / MagicCatalog.cs  JSON 加载/注册表/本地化
-│  └─ OwnedSpellEvent.cs       按 Owner 退订的事件槽
-└─ Gameplay/                   魔法版内容与表现
-   ├─ MagicContent.cs          自定义植物/僵尸原型/格位物品/金币/冰缚状态
-   ├─ MagicGameplay.cs         生命周期、tick、打断、反应联动、进度、运行态存读档
-   ├─ MagicLevelLoadout.cs     按关卡号/棋盘实例配置法术规则
-   ├─ MagicProfile.cs          跨关卡/重启的进度存档
-   ├─ MagicPresentation.cs     内置 8 学派按钮/默认图与每张法术的图像
-   ├─ MagicInput.cs            解锁/带入/消耗校验、无目标直放、选点/选目标入口
-   ├─ MagicUI.cs               三模式图鉴、选点叠层、世界覆盖层与释放按钮
-   ├─ MagicDiagnosticsUi.cs    内容加载诊断面板（F8）
-   ├─ MagicSelfTest.cs / MagicSelfTestUi.cs  自检用例
+├─ Gameplay/                   【改版核心】具体内容
+│  └─ MagicPresentation.cs     15 个派系定义、卡槽按钮与默认法术图绘制
+├─ Backup/ExampleSpells/       历史 18 个示例法术与相关源码备份（不参与编译）
+├─ MagicLib/                   【通用库】不含任何具体派系或法术内容
+│  ├─ MagicLib.csproj          库工程（嵌入自检夹具资源）
+│  ├─ Spells/                  法术系统公开 API（供第三方扩展）
+│  │  ├─ SpellTypes.cs            定义/实例/释放者/目标/属性/上下文/公式
+│  │  ├─ SpellTargets.cs          SpellTarget 广义实体联合、SpellCaster、选择器、SpellBoard
+│  │  ├─ SpellAbstraction.cs      代码法术 Spell、抽象派系 SpellSchool、渲染上下文
+│  │  ├─ SpellPreview.cs          释放预览范围圈与受影响圈样式及绘制
+│  │  ├─ SpellAttachments.cs      形态级法术绑定表
+│  │  ├─ SpellBindings.cs         通用对象绑定服务
+│  │  ├─ SpellEffects.cs          效果基类与全部内置效果
+│  │  ├─ SpellCosts.cs            消耗两阶段与全部内置消耗
+│  │  ├─ SpellSystem.cs           主流程、状态机、tick 管线、事件、冷却/充能
+│  │  ├─ SpellQuery.cs            可组合可序列化查询语言
+│  │  ├─ SpellRelease.cs          释放规则与判定
+│  │  ├─ EffectGraph.cs           效果图节点与 JSON 解析/序列化
+│  │  ├─ JsonBehaviour.cs         植物/僵尸/子弹纯 JSON 行为脚本
+│  │  ├─ ResourcesStatsFormula.cs 通用资源、StatSystem、公式求值器
+│  │  ├─ SpellInterceptors.cs     六阶段拦截器管线
+│  │  ├─ SpellReactions.cs        元素标签/反应规则/防风暴
+│  │  ├─ SpellCurseEffect.cs      诅咒持续效果
+│  │  ├─ AutoCastAndPolicies.cs   自动施法、节流、AI 策略、Director
+│  │  ├─ SpellPresentation.cs     派系注册/按钮与默认图渲染委托、图片定义、解锁条件
+│  │  ├─ MagicContentLoader.cs / MagicCatalog.cs  JSON 加载/注册表/本地化
+│  │  ├─ SpellEffectJson.cs / SpellVfxStyles.cs / OwnedSpellEvent.cs
+│  └─ Gameplay/                运行支撑：内容初始化、事件、UI、存档、自检
+│     ├─ MagicContent.cs          内容目录与加载报告
+│     ├─ MagicGameplay.cs         生命周期、tick、打断、反应联动、进度、运行态存读档
+│     ├─ MagicLevelLoadout.cs     按关卡号/棋盘实例配置法术规则
+│     ├─ MagicProfile.cs          跨关卡/重启的进度存档
+│     ├─ MagicUI.cs               三模式图鉴、选点叠层、世界覆盖层与释放按钮
+│     ├─ MagicInput.cs            解锁/带入/消耗校验、无目标直放、选点/选目标入口
+│     ├─ MagicDiagnosticsUi.cs    内容加载诊断面板（F8）
+│     ├─ MagicSpellArtResolver.cs 法术图像解析
+│     └─ MagicSelfTest.cs / MagicSelfTestUi.cs  自检用例
+│  └─ Tests/
+│     ├─ ExampleFixtures.cs       仅无头自检使用的历史示例法术夹具
+│     └─ Fixtures/                嵌入资源：example_spells.json / loc.json
 ```
 
 宿主 `DotNETPvZ_Shared/Modding/` 提供的通用能力（通过 `LAWN.dll` 调用，不在本仓库内）：
@@ -314,7 +310,7 @@ cd 'D:\PlantsVsZombies.NET\DotNETPvZ_DX_PC\bin\Release\netcoreapp3.1'
 
 所有 API 为 public，支持三层创作：公式（数据）、效果图与行为脚本（低代码）、C# 插件程序集。
 
-### 6.1 代码法术与学派
+### 6.1 代码法术与派系
 
 继承 `Spell`（实现 `Render` 与 `SideEffect`，可选重写 `RenderCast`）与 `SpellSchool`
 （实现 `RenderButton` 与 `RenderDefaultSpellImage`）：
@@ -354,8 +350,9 @@ new EmberSpell().Register();
   辅助方法 `DrawMagicCircle / DrawDefaultMagicCircle / DrawRing / DrawGlow / DrawLine`。
 - 抽象 `Spell` 的可选生命周期钩子：`OnChargeStart / OnChannelTick / CanInterrupt /
   OnTick / OnFire / OnExpire / OnInterrupt / OnRemove`。
-- 自定义学派继承 `SpellSchool` 并 `.Register()`；`SpellSchoolRegistry` 存实例，
-  内置 8 学派（奥术/火焰/冰霜/自然/光辉/通灵/咒术/雷霆）由 `BuiltinSpellSchool` 实现。
+- 自定义派系继承 `SpellSchool` 并 `.Register()`；`SpellSchoolRegistry` 存实例。
+  改版核心已注册 15 个派系（见 2.1），由 `MagicSchools` 实现；`MagicLib` 自身不注册
+  任何具体派系。
 - 解锁条件用 `MagicUnlockConditions`（`Always / KillZombies / ClearLevel / Wins / CastCount /
   All / Any / 自定义谓词`）；自定义状态走 `ModStatusRegistry`；反应走 `ReactionRegistry`；
   拦截器走 `SpellInterceptorPipeline`；绑定走 `SpellBindings`。
@@ -420,7 +417,7 @@ IsAvailable / IsUnlockedFor / ClearAll`；规则只在运行时存在，不写�
   用于对象吸附、选择判定、范围施加与受影响圈，保证判定与图像一致。
 - 世界特效通过 `ModWorldRenderOrderApi.Register` 注册于
   `ModWorldRenderLayer.BeforePlants`（植物、僵尸、子弹、小推车、粒子之前）；
-  冰墙与传送门墓碑的 `WorldZOrder` 同为 `BeforePlants`。
+  法术产物类自定义格位物品可将其 `WorldZOrder` 设为 `BeforePlants`。
 - 可组合查询与效果图的详细接口见 `Spells/SpellQuery.cs`、`Spells/EffectGraph.cs`、
   `Spells/SpellTargets.cs`，零额外依赖即可在宿主 MOD 环境中引用。
 
@@ -437,7 +434,9 @@ IsAvailable / IsUnlockedFor / ClearAll`；规则只在运行时存在，不写�
 - 自检为无头反射夹具，覆盖真实 Cast / tick / 状态 / 反应 / 伤害 / 存档段读写 /
   运行态 JSON 往返；画面渲染效果需在真实关卡中确认。
 - 图形化效果图编辑器未提供；效果图以 JSON 手写、程序生成或往返序列化使用。
-- `Channelled` / `Projectile` 生命周期有完整状态机与效果接入，内置示例法术未单独配置；
-  `PredicateCaster` 与法术 AI 策略提供 API 与自检覆盖，未内置完整游戏 AI 行为树。
+- `Channelled` / `Projectile` 生命周期有完整状态机与效果接入；`PredicateCaster` 与
+  法术 AI 策略提供 API 与自检覆盖，未内置完整游戏 AI 行为树。
+- 游戏内法术内容需由开发者自行配置（`spells.json` 或 C# 注册）；历史示例可从
+  `Backup/ExampleSpells/` 取回。
 - 状态数值公式与 `on_apply / on_expire` 钩子由宿主 `ModStatusRegistry` 支持；
   纯 JSON 的植物/僵尸/子弹命令式行为仍建议在 C# Behaviour 子类中实现。

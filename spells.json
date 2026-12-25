@@ -22,7 +22,11 @@
       "stackMode": "Stack",
       "damagePerTick": 5,
       "tickIntervalTicks": 20,
-      "tint": [255, 130, 70],
+      "tint": [
+        255,
+        130,
+        70
+      ],
       "targetEntity": "Zombie",
       "persistAcrossSave": true
     },
@@ -35,7 +39,11 @@
       "speedMultiplier": 0.85,
       "damagePerTick": 5,
       "tickIntervalTicks": 25,
-      "tint": [140, 230, 120],
+      "tint": [
+        140,
+        230,
+        120
+      ],
       "targetEntity": "Zombie",
       "persistAcrossSave": true
     },
@@ -46,7 +54,11 @@
       "maxStacks": 1,
       "stackMode": "Refresh",
       "speedMultiplier": 0.55,
-      "tint": [150, 215, 255],
+      "tint": [
+        150,
+        215,
+        255
+      ],
       "targetEntity": "Zombie",
       "persistAcrossSave": true
     },
@@ -59,7 +71,11 @@
       "speedMultiplier": 1.0,
       "damagePerTick": 4,
       "tickIntervalTicks": 50,
-      "tint": [190, 120, 255],
+      "tint": [
+        190,
+        120,
+        255
+      ],
       "targetEntity": "Both",
       "persistAcrossSave": true
     },
@@ -72,7 +88,11 @@
       "speedMultiplier": 0.9,
       "damagePerTick": 3,
       "tickIntervalTicks": 20,
-      "tint": [255, 238, 120],
+      "tint": [
+        255,
+        238,
+        120
+      ],
       "targetEntity": "Zombie",
       "persistAcrossSave": true
     },
@@ -86,7 +106,11 @@
       "healPerTick": 6,
       "tickIntervalTicks": 25,
       "damageReduction": 0.25,
-      "tint": [255, 235, 160],
+      "tint": [
+        255,
+        235,
+        160
+      ],
       "targetEntity": "Both",
       "persistAcrossSave": true
     }
@@ -104,8 +128,16 @@
         "consumeTags": true
       },
       "effectGraph": [
-        { "op": "damage", "amount": "32", "target": "query_result" },
-        { "op": "play_vfx", "id": "reaction_melt", "at": "query_result" }
+        {
+          "op": "damage",
+          "amount": "32",
+          "target": "query_result"
+        },
+        {
+          "op": "play_vfx",
+          "id": "reaction_melt",
+          "at": "query_result"
+        }
       ]
     },
     {
@@ -120,8 +152,17 @@
         "consumeTags": true
       },
       "effectGraph": [
-        { "op": "chain_damage", "jumps": 3, "jumpRadius": 220, "amount": "22" },
-        { "op": "play_vfx", "id": "reaction_superconduct", "at": "query_result" }
+        {
+          "op": "chain_damage",
+          "jumps": 3,
+          "jumpRadius": 220,
+          "amount": "22"
+        },
+        {
+          "op": "play_vfx",
+          "id": "reaction_superconduct",
+          "at": "query_result"
+        }
       ]
     },
     {
@@ -136,378 +177,18 @@
         "consumeTags": true
       },
       "effectGraph": [
-        { "op": "damage", "amount": "42", "target": "query_result" },
-        { "op": "play_vfx", "id": "reaction_overload", "at": "query_result" }
+        {
+          "op": "damage",
+          "amount": "42",
+          "target": "query_result"
+        },
+        {
+          "op": "play_vfx",
+          "id": "reaction_overload",
+          "at": "query_result"
+        }
       ]
     }
   ],
-  "spells": [
-    {
-      "id": "magic_edition:fireball",
-      "name": "spell.fireball.name",
-      "description": "spell.fireball.desc",
-      "school": "Fire",
-      "usableBy": ["plant","player"],
-      "activation": "active",
-      "tags": ["fire", "damage", "aoe"],
-      "glyph": "火",
-      "targeting": "point_and_entity",
-      "query": { "type": "zombie", "withinRadiusOf": { "ref": "aim", "r": 90 } },
-      "lifecycle": { "mode": "delayed", "delayTicks": 20, "binding": "location" },
-      "binding": "location",
-      "cost": { "sun": 150, "cooldownTicks": 120 },
-      "maxLevel": 3,
-      "unlock": { "type": "always" },
-      "effectGraph": [
-        { "op": "damage", "amount": "48 * (1 + 0.25 * level)", "target": "query_result" },
-        { "op": "apply_status", "statusId": "magic_edition:burn", "durationTicks": 140, "stacks": 1 },
-        { "op": "play_vfx", "id": "fx_fireball_impact", "at": "aim" }
-      ]
-    },
-    {
-      "id": "magic_edition:poison_mist",
-      "name": "spell.poison_mist.name",
-      "description": "spell.poison_mist.desc",
-      "school": "Nature",
-      "usableBy": ["plant","player"],
-      "activation": "active",
-      "tags": ["poison", "zone", "duration"],
-      "glyph": "雾",
-      "targeting": "point",
-      "lifecycle": { "mode": "duration", "durationTicks": 300, "durationFormula": "300 * (1 + 0.25 * max(0, level - 1))", "tickIntervalTicks": 25, "binding": "location" },
-      "cost": { "sun": 175, "cooldownTicks": 180 },
-      "maxLevel": 2,
-      "unlock": { "type": "always" },
-      "effectGraph": [
-        { "op": "zone", "radius": "105", "damage": "0", "statusId": "magic_edition:poisoned", "statusTicks": "75", "stacks": "1" },
-        { "op": "play_vfx", "id": "fx_poison_tick", "at": "aim" }
-      ]
-    },
-    {
-      "id": "magic_edition:ice_wall",
-      "name": "spell.ice_wall.name",
-      "description": "spell.ice_wall.desc",
-      "school": "Ice",
-      "usableBy": ["plant","player"],
-      "activation": "active",
-      "tags": ["ice", "obstacle", "permanent"],
-      "glyph": "墙",
-      "targeting": "point",
-      "lifecycle": { "mode": "instant", "binding": "location" },
-      "cost": { "sun": 50, "cooldownTicks": 80 },
-      "maxLevel": 1,
-      "unlock": { "type": "always" },
-      "effectGraph": [
-        { "op": "place_obstacle", "kind": "magic_edition:ice_wall" },
-        { "op": "play_vfx", "id": "fx_ice_wall", "at": "aim" }
-      ]
-    },
-    {
-      "id": "magic_edition:thorn_trap",
-      "name": "spell.thorn_trap.name",
-      "description": "spell.thorn_trap.desc",
-      "school": "Nature",
-      "usableBy": ["plant","player"],
-      "activation": "active",
-      "tags": ["trap", "triggered", "damage"],
-      "glyph": "刺",
-      "targeting": "point",
-      "lifecycle": { "mode": "triggered", "repeats": 1, "binding": "location", "trigger": { "when": "zombie_in_cell" } },
-      "cost": { "charges": 1, "cooldownTicks": 40 },
-      "chargesMax": 2,
-      "chargesInitial": 2,
-      "maxLevel": 2,
-      "unlock": { "type": "kill_zombies", "count": 10, "description": "累计击杀 10 只僵尸后解锁" },
-      "effectGraph": [
-        { "op": "damage", "amount": "46 * (1 + 0.25 * level)", "target": "query_result" },
-        { "op": "play_vfx", "id": "fx_thorn_burst", "at": "aim" }
-      ]
-    },
-    {
-      "id": "magic_edition:meteor",
-      "name": "spell.meteor.name",
-      "description": "spell.meteor.desc",
-      "school": "Fire",
-      "usableBy": ["plant","player"],
-      "activation": "active",
-      "tags": ["fire", "earth", "casttime", "aoe"],
-      "glyph": "陨",
-      "targeting": "point_and_entity",
-      "query": { "type": "zombie", "withinRadiusOf": { "ref": "aim", "r": 150 } },
-      "castTimeTicks": 120,
-      "lifecycle": { "mode": "cast_time", "delayTicks": 120, "binding": "caster" },
-      "binding": "caster",
-      "cost": { "sun": 250, "cooldownTicks": 300 },
-      "maxLevel": 3,
-      "unlock": { "type": "kill_zombies", "count": 60, "description": "累计击杀 60 只僵尸后解锁" },
-      "unlockHint": "消耗奥术领悟参悟；可在法师向日葵/多次施法中积攒领悟。",
-      "effectGraph": [
-        { "op": "damage", "amount": "190 * (1 + 0.25 * level)", "target": "query_result" },
-        { "op": "apply_status", "statusId": "magic_edition:burn", "durationTicks": 240, "stacks": 2 },
-        { "op": "place_obstacle", "kind": "crater" },
-        { "op": "play_vfx", "id": "fx_meteor_impact", "at": "aim" }
-      ]
-    },
-    {
-      "id": "magic_edition:summon_circle",
-      "name": "spell.summon_circle.name",
-      "description": "spell.summon_circle.desc",
-      "school": "Spirit",
-      "usableBy": ["plant","zombie","player"],
-      "activation": "passive",
-      "tags": ["summon", "repeating", "spirit"],
-      "glyph": "阵",
-      "targeting": "point",
-      "lifecycle": { "mode": "repeating", "durationTicks": 0, "tickIntervalTicks": 100, "repeats": 3, "binding": "location" },
-      "cost": { "charges": 1, "cooldownTicks": 60 },
-      "chargesMax": 3,
-      "chargesInitial": 3,
-      "maxLevel": 1,
-      "unlock": { "type": "clear_level", "level": 4, "description": "通关任意模式第 4 关后解锁" },
-      "effectGraph": [
-        { "op": "spawn", "archetypeId": "magic_edition:summoned_zombie", "count": 1 },
-        { "op": "play_vfx", "id": "fx_summon_circle", "at": "aim" }
-      ]
-    },
-    {
-      "id": "magic_edition:sun_rain",
-      "name": "spell.sun_rain.name",
-      "description": "spell.sun_rain.desc",
-      "school": "Light",
-      "usableBy": ["player"],
-      "activation": "active",
-      "tags": ["light", "sun", "duration"],
-      "glyph": "雨",
-      "targeting": "none",
-      "lifecycle": { "mode": "duration", "durationTicks": 200, "durationFormula": "200 * (1 + 0.25 * max(0, level - 1))", "tickIntervalTicks": 20, "binding": "board" },
-      "cost": { "cooldownTicks": 360 },
-      "maxLevel": 2,
-      "unlock": { "type": "always" },
-      "effectGraph": [
-        { "op": "sun_rain", "coinId": "magic_edition:sun_drop", "drops": 2 },
-        { "op": "play_vfx", "id": "fx_sun_rain", "at": "aim" }
-      ]
-    },
-    {
-      "id": "magic_edition:blood_sacrifice",
-      "name": "spell.blood_sacrifice.name",
-      "description": "spell.blood_sacrifice.desc",
-      "school": "Curse",
-      "usableBy": ["player"],
-      "activation": "active",
-      "tags": ["blood", "dark", "health"],
-      "glyph": "血",
-      "targeting": "entity",
-      "lifecycle": { "mode": "instant", "binding": "target" },
-      "cost": { "healthPercent": 0.2, "cooldownTicks": 60 },
-      "maxLevel": 1,
-      "unlock": { "type": "always" },
-      "effectGraph": [
-        { "op": "damage", "amount": "var('paid_health') * 2", "target": "nearest_hostile" },
-        { "op": "play_vfx", "id": "fx_blood_burst", "at": "aim" }
-      ]
-    },
-    {
-      "id": "magic_edition:curse",
-      "name": "spell.curse.name",
-      "description": "spell.curse.desc",
-      "school": "Curse",
-      "usableBy": ["player"],
-      "activation": "active",
-      "tags": ["curse", "hex", "duration"],
-      "glyph": "咒",
-      "targeting": "entity",
-      "query": { "type": "nearest", "count": 1, "of": { "type": "zombie" }, "maxDistance": 430 },
-      "lifecycle": { "mode": "duration", "durationTicks": 250, "durationFormula": "250 * (1 + 0.25 * max(0, level - 1))", "tickIntervalTicks": 25, "binding": "target" },
-      "cost": { "sun": 100, "cooldownTicks": 220 },
-      "maxLevel": 2,
-      "unlock": { "type": "kill_zombies", "count": 30, "description": "累计击杀 30 只僵尸后解锁" },
-      "effectGraph": [
-        { "op": "curse", "statusId": "magic_edition:cursed", "statusTicks": 220, "amplify": 0.25, "reflectRatio": 0.35, "reflectRadius": 260 }
-      ]
-    },
-    {
-      "id": "magic_edition:lightning_chain",
-      "name": "spell.lightning_chain.name",
-      "description": "spell.lightning_chain.desc",
-      "school": "Storm",
-      "usableBy": ["plant","player"],
-      "activation": "active",
-      "tags": ["storm", "chain", "damage"],
-      "glyph": "雷",
-      "targeting": "entity",
-      "query": { "type": "nearest", "count": 1, "of": { "type": "zombie" } },
-      "lifecycle": { "mode": "instant", "binding": "caster" },
-      "cost": { "sun": 200, "cooldownTicks": 120 },
-      "maxLevel": 3,
-      "unlock": { "type": "clear_level", "level": 3, "description": "通关任意模式第 3 关后解锁" },
-      "effectGraph": [
-        { "op": "chain_damage", "jumps": 4, "jumpRadius": 280, "amount": "34 * (1 + 0.25 * level)", "statusId": "magic_edition:shocked", "statusTicks": 80 }
-      ]
-    },
-    {
-      "id": "magic_edition:spell_drain",
-      "name": "spell.spell_drain.name",
-      "description": "spell.spell_drain.desc",
-      "school": "Arcane",
-      "usableBy": ["player"],
-      "activation": "active",
-      "tags": ["arcane", "absorb", "resource"],
-      "glyph": "汲",
-      "targeting": "entity",
-      "query": {
-        "type": "and",
-        "queries": [
-          { "type": "projectile", "fromZombie": true },
-          { "type": "spatial", "shape": "row", "ref": "aim" }
-        ]
-      },
-      "lifecycle": { "mode": "instant", "binding": "location" },
-      "cost": { "sun": 75, "cooldownTicks": 90 },
-      "maxLevel": 1,
-      "unlock": { "type": "kill_zombies", "count": 20, "description": "累计击杀 20 只僵尸后解锁" },
-      "effectGraph": [
-        { "op": "absorb_projectiles", "sunCoinId": "magic_edition:sun_drop", "sunPerProjectile": "15", "fromZombieOnly": true },
-        { "op": "play_vfx", "id": "fx_spell_drain", "at": "aim" }
-      ]
-    },
-    {
-      "id": "magic_edition:transmute",
-      "name": "spell.transmute.name",
-      "description": "spell.transmute.desc",
-      "school": "Arcane",
-      "usableBy": ["player"],
-      "activation": "active",
-      "tags": ["arcane", "coin", "resource"],
-      "glyph": "金",
-      "targeting": "entity",
-      "query": { "type": "coin", "withinRadiusOf": { "ref": "aim", "r": 150 } },
-      "lifecycle": { "mode": "instant", "binding": "location" },
-      "cost": { "sun": 100, "cooldownTicks": 45 },
-      "maxLevel": 1,
-      "unlock": { "type": "kill_zombies", "count": 15, "description": "累计击杀 15 只僵尸后解锁" },
-      "effectGraph": [
-        { "op": "collect_coins", "bonusSun": "0" },
-        { "op": "play_vfx", "id": "fx_transmute", "at": "aim" }
-      ]
-    },
-    {
-      "id": "magic_edition:purify",
-      "name": "spell.purify.name",
-      "description": "spell.purify.desc",
-      "school": "Light",
-      "usableBy": ["plant","player"],
-      "activation": "active",
-      "tags": ["light", "purify", "obstacle"],
-      "glyph": "净",
-      "targeting": "entity",
-      "query": { "type": "gridItem", "withinRadiusOf": { "ref": "aim", "r": 130 } },
-      "lifecycle": { "mode": "instant", "binding": "location" },
-      "cost": { "sun": 125, "cooldownTicks": 90 },
-      "maxLevel": 1,
-      "unlock": { "type": "clear_level", "level": 2, "description": "通关任意模式第 2 关后解锁" },
-      "effectGraph": [
-        { "op": "purify_obstacles", "removeVanilla": true, "removeCustom": true },
-        { "op": "play_vfx", "id": "fx_purify", "at": "aim" }
-      ]
-    },
-    {
-      "id": "magic_edition:sun_burst",
-      "name": "spell.sun_burst.name",
-      "description": "spell.sun_burst.desc",
-      "school": "Light",
-      "usableBy": ["plant"],
-      "activation": "passive",
-      "autocast": { "intervalTicks": 300, "initialDelayTicks": 300, "jitterTicks": 30, "maxCasts": 0, "level": 1 },
-      "tags": ["light", "sun", "autocast"],
-      "glyph": "阳",
-      "hidden": true,
-      "targeting": "point",
-      "lifecycle": { "mode": "instant", "binding": "caster" },
-      "maxLevel": 1,
-      "effectGraph": [
-        { "op": "add_sun", "amount": "50" },
-        { "op": "play_vfx", "id": "fx_sun_burst", "at": "aim" }
-      ]
-    },
-    {
-      "id": "magic_edition:portal_summon",
-      "name": "spell.portal_summon.name",
-      "description": "spell.portal_summon.desc",
-      "school": "Spirit",
-      "usableBy": ["special"],
-      "activation": "passive",
-      "autocast": { "intervalTicks": 400, "initialDelayTicks": 400, "jitterTicks": 0, "maxCasts": 3, "level": 1 },
-      "tags": ["spirit", "summon", "autocast"],
-      "glyph": "门",
-      "hidden": true,
-      "targeting": "point",
-      "lifecycle": { "mode": "instant", "binding": "location" },
-      "maxLevel": 1,
-      "effectGraph": [
-        { "op": "spawn", "archetypeId": "magic_edition:summoned_zombie", "count": 1 },
-        { "op": "play_vfx", "id": "fx_portal_summon", "at": "aim" }
-      ]
-    },
-    {
-      "id": "magic_edition:raise_portal",
-      "name": "spell.raise_portal.name",
-      "description": "spell.raise_portal.desc",
-      "school": "Spirit",
-      "usableBy": ["player"],
-      "activation": "active",
-      "tags": ["spirit", "obstacle", "autocast"],
-      "glyph": "碑",
-      "targeting": "point",
-      "lifecycle": { "mode": "instant", "binding": "location" },
-      "cost": { "sun": 125, "cooldownTicks": 120 },
-      "maxLevel": 1,
-      "unlock": { "type": "kill_zombies", "count": 25, "description": "累计击杀 25 只僵尸后解锁" },
-      "effectGraph": [
-        { "op": "place_obstacle", "kind": "magic_edition:portal_tombstone" },
-        { "op": "play_vfx", "id": "fx_portal_raise", "at": "aim" }
-      ]
-    },
-    {
-      "id": "magic_edition:frost_nova",
-      "name": "spell.frost_nova.name",
-      "description": "spell.frost_nova.desc",
-      "school": "Ice",
-      "usableBy": ["plant","player"],
-      "activation": "active",
-      "tags": ["ice", "damage", "aoe"],
-      "glyph": "霜",
-      "targeting": "point_and_entity",
-      "query": { "type": "zombie", "withinRadiusOf": { "ref": "aim", "r": 130 } },
-      "lifecycle": { "mode": "instant", "binding": "location" },
-      "cost": { "sun": 75, "sunFormula": "75 * (1 - 0.15 * level)", "cooldownTicks": 80 },
-      "maxLevel": 3,
-      "unlock": { "type": "always" },
-      "effectGraph": [
-        { "op": "damage", "amount": "26 * (1 + 0.25 * level)", "target": "query_result" },
-        { "op": "apply_status", "statusId": "magic_edition:frostbite", "durationTicks": 100, "stacks": 1 },
-        { "op": "play_vfx", "id": "fx_frost_nova", "at": "aim" }
-      ]
-    },
-    {
-      "id": "magic_edition:arcane_charge",
-      "name": "spell.arcane_charge.name",
-      "description": "spell.arcane_charge.desc",
-      "school": "Arcane",
-      "usableBy": ["player"],
-      "activation": "active",
-      "tags": ["arcane", "charged", "damage"],
-      "glyph": "蓄",
-      "targeting": "point_and_entity",
-      "query": { "type": "zombie", "withinRadiusOf": { "ref": "aim", "r": 85 } },
-      "lifecycle": { "mode": "charged", "maxCharges": 3, "binding": "location" },
-      "cost": { "mana": 30, "cooldownTicks": 20 },
-      "maxLevel": 2,
-      "unlock": { "type": "clear_level", "level": 6, "description": "通关任意模式第 6 关后解锁" },
-      "effectGraph": [
-        { "op": "damage", "amount": "70 * (1 + 0.25 * level)", "target": "query_result" },
-        { "op": "play_vfx", "id": "fx_arcane_burst", "at": "aim" }
-      ]
-    }
-  ]
+  "spells": []
 }
