@@ -479,7 +479,11 @@ namespace MagicEdition.Gameplay
 				sChooserButton.Visible = chooser && !sTargeting && !levelFinished;
 				if (chooser) sChooserButton.Rect = chooseRect;
 			}
+			bool levelSceneAllowed = ModUIApi.TestLevelSceneOverride.HasValue
+				? ModUIApi.TestLevelSceneOverride.Value
+				: (TestBoardOverride != null || sTestSeedChooser || ModUIApi.IsLevelScene());
 			bool play = !blocked && !chooser && HasBoardContext && !levelFinished
+				&& levelSceneAllowed
 				&& IsBoardPlayable(CurrentBoardRaw) && HasCastableSpell(CurrentBoardRaw);
 			if (sReleaseButton != null)
 			{

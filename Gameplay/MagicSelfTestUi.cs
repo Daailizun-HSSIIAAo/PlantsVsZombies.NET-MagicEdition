@@ -681,9 +681,13 @@ namespace MagicEdition.Gameplay
 					string zBlock = MagicSpellInput.BlockReason(zDummy, probeBoard, default(SpellAimPoint), new NullCaster(), false);
 					MagicSpellCatalog.Unregister(zDummy.Id); dummies.Remove(zDummy.Id);
 					Check("U15 专属 popup filters (OR checkboxes, stays open, outside closes) + kernel categories + non-player spells unselectable [popup=" + filterPopupOpened + "/" + filterPopupStayed + "/" + outsideClosed + " masks=" + maskPlant + "/" + maskPlantNon + "/" + maskNonOnly + " lens=" + firePlant.Length + "/" + naturePlant.Length + "/" + firePlantNon.Length + "/" + naturePlantNon.Length + "/" + fireNonOnly.Length + "/" + natureNonOnly.Length + " rect=" + (filterPopup != null ? filterPopup.Rect.X + "," + filterPopup.Rect.Y + "," + filterPopup.Rect.Width + "," + filterPopup.Rect.Height : "null") + " fi0=" + fi0.X + "," + fi0.Y + "," + fi0.Width + "," + fi0.Height + " checked=" + (filterPopup != null && filterPopup.IsItemChecked(0)) + " kernel=" + (bloodPlayerNotZombie && kernelCategories && hiddenHelpersClassified && zRejected && zBlock.Contains("仅供")) + "]", filterPopupOpened && filterPopupStayed && outsideClosed && maskPlant == 1 && firePlant.Length == 0 && naturePlant.Length == 0 && maskPlantNon == (1 | 16) && firePlantNon.Length == 2 && naturePlantNon.Length == 2 && maskNonOnly == 16 && fireNonOnly.Length == 2 && natureNonOnly.Length == 2 && bloodPlayerNotZombie && kernelCategories && hiddenHelpersClassified && zDummy.Exclusivity == SpellExclusivity.ZombieExclusive && zRejected && zBlock.Contains("仅供") && MagicSpellCatalog.Get("magic_edition:fireball").Exclusivity == SpellExclusivity.NonExclusive && MagicSpellCatalog.Get("magic_edition:fireball").IsUsableBy(SpellUsageFlags.Player));
-					MagicUI.CloseBook();
-					object b = MagicSelfTest.NewBoard(200); MagicSelfTest.AddPlant(b, 300, 1, 2, 220, 200, 9101);
-					MagicUI.SetTestContext(b, true, new ModUIRect(200, 120, 112, 40)); MagicUI.UpdateGameChrome();
+				MagicUI.CloseBook();
+				bool? prevSceneU = ModUIApi.TestLevelSceneOverride;
+				ModUIApi.TestLevelSceneOverride = true; // 无头自检无真实 App：按关卡场景测试全局按钮绘制与命中
+				try
+				{
+				object b = MagicSelfTest.NewBoard(200); MagicSelfTest.AddPlant(b, 300, 1, 2, 220, 200, 9101);
+				MagicUI.SetTestContext(b, true, new ModUIRect(200, 120, 112, 40)); MagicUI.UpdateGameChrome();
 					object chooserW = UiField("sChooserButton");
 					ModUIRect chooseRect = (ModUIRect)MagicSelfTest.Get(chooserW, "Rect");
 					bool chooserShown = (bool)MagicSelfTest.Get(chooserW, "Visible") && chooseRect.X == 200 && chooseRect.Y == 120 && chooseRect.Width == 112 && chooseRect.Height == 40;
@@ -850,6 +854,18 @@ namespace MagicEdition.Gameplay
 					MagicGameplay.SetObservedBoardForTests(null);
 					bool leftHidden = !(bool)MagicSelfTest.Get(relW, "Visible") && !(bool)MagicSelfTest.Get(UiField("sChooserButton"), "Visible");
 					Check("U16 board exit hides in-game release/chooser buttons without waiting for LevelLost", leftHidden);
+					// 非关卡场景（如禅境花园）不渲染/不命中释放法术入口。
+					MagicUI.SetTestContext(b, false, default(ModUIRect));
+					MagicUI.UpdateGameChrome();
+					ModUIApi.TestLevelSceneOverride = false;
+					MagicUI.UpdateGameChrome();
+					bool zenHidden = !(bool)MagicSelfTest.Get(relW, "Visible");
+					ModUIApi.TestLevelSceneOverride = true;
+					MagicUI.UpdateGameChrome();
+					bool levelRestored = (bool)MagicSelfTest.Get(relW, "Visible");
+					Check("U18 non-level scene (Zen Garden) hides release spell entry and restores in level scene", zenHidden && levelRestored);
+				}
+				finally { ModUIApi.TestLevelSceneOverride = prevSceneU; }
 				}
 				finally
 				{

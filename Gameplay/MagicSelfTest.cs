@@ -755,6 +755,10 @@ namespace MagicEdition.Gameplay
 					&& topCoin != null && topCoin.WorldZOrder == ModWorldRenderLayer.Top;
 				Check("S05 WorldZOrder definitions/instances (ice wall BeforePlants, coin default Top) + layer constants", layersOk && zDefOk);
 
+				bool? prevScene = ModUIApi.TestLevelSceneOverride;
+				ModUIApi.TestLevelSceneOverride = true; // 无头自检无真实 App：按关卡场景执行世界绘制排序断言
+				try
+				{
 				object rb = NewBoard(100);
 				ModGridItem rwall = ModGridItemApi.Spawn(rb, "magic_edition:ice_wall", 3, 1);
 				ModCoin rcoin = ModCoinApi.Spawn(rb, "magic_edition:sun_drop", 300, 200, 0, 0);
@@ -803,6 +807,8 @@ namespace MagicEdition.Gameplay
 				for (int i = 0; i < count && i < 8; i++) dbgTypes += fType.GetValue(arr.GetValue(i)) + "@" + fZ.GetValue(arr.GetValue(i)) + ",";
 				Check("S06 CollectRenderItems sorts WorldZOrder entries into board z list (custom draw before objects, coin top; dynamic WorldZOrder) [count=" + count + " iw=" + idxWall + " is=" + idxSelf + " ic=" + idxCoin + " j=" + jSelf + "/" + jWall + "/" + jCoin + " types=" + dbgTypes + " ok=" + firstOrder + "/" + firstZ + "/" + firstType + "/" + secondOrder + "]", firstOrder && firstZ && firstType && secondOrder);
 
+				}
+				finally { ModUIApi.TestLevelSceneOverride = prevScene; }
 				bool unreg = ModWorldRenderOrderApi.Unregister("selftest_fx") && !ModWorldRenderOrderApi.Unregister("selftest_fx")
 					&& !ModWorldRenderOrderApi.TryGetZOrder("selftest_fx", out z2) && ModWorldRenderOrderApi.GetRegisteredIds().All(id => !id.EndsWith(":selftest_fx", StringComparison.Ordinal))
 					&& ModWorldRenderOrderApi.ClearByOwner("selftest_no_such_owner") == 0;
