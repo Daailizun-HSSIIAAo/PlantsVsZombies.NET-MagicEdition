@@ -304,13 +304,24 @@ namespace MagicEdition.Spells
 			return Math.Max(0, def.CooldownTicks);
 		}
 
-		/// <summary>持续/延迟/周期时长：法术可在 Lifecycle.DurationFormula 自行定义成长（可使用 level 等公式变量）；否则使用固定 DurationTicks。</summary>
+		/// <summary>持续/延迟/周期时长：法术可在 Lifecycle.DurationFormula 自行定义（可使用 var/stat 等公式变量）；否则使用固定 DurationTicks。</summary>
 		private static int EffectiveDuration(SpellContext ctx, SpellLifecycle lc, int theBaseTicks)
 		{
 			if (lc != null && !string.IsNullOrEmpty(lc.DurationFormula))
 			{
+				SpellFormulaContext fc = new SpellFormulaContext { Spell = ctx };
+				if (ctx != null && ctx.Cast != null && ctx.Cast.Variables != null)
+				{
+					foreach (KeyValuePair<string, object> kv in ctx.Cast.Variables)
+					{
+						if (kv.Value is int) fc.Variables[kv.Key] = (int)kv.Value;
+						else if (kv.Value is float) fc.Variables[kv.Key] = (float)kv.Value;
+						else if (kv.Value is double) fc.Variables[kv.Key] = (float)(double)kv.Value;
+						else if (kv.Value is bool) fc.Variables[kv.Key] = (bool)kv.Value ? 1f : 0f;
+					}
+				}
 				float v;
-				if (SpellFormula.TryEvaluate(lc.DurationFormula, new SpellFormulaContext { Spell = ctx }, out v)) return Math.Max(0, (int)Math.Round(v));
+				if (SpellFormula.TryEvaluate(lc.DurationFormula, fc, out v)) return Math.Max(0, (int)Math.Round(v));
 				SpellLogger.Warn("Invalid lifecycle durationFormula: " + lc.DurationFormula); return theBaseTicks;
 			}
 			if (theBaseTicks <= 0) return theBaseTicks;
@@ -393,13 +404,7 @@ namespace MagicEdition.Spells
 		public static bool Cast(object theBoard, SpellDefinition theDef, SpellCaster theCaster, SpellAimPoint theAim, SpellTargetSelector theSelector = null)
 		{
 			SpellCast ignored;
-			return TryCast(theBoard, theDef, theCaster, theAim, theSelector, 1, out ignored);
-		}
-
-		public static bool Cast(object theBoard, SpellDefinition theDef, SpellCaster theCaster, SpellAimPoint theAim, SpellTargetSelector theSelector, int theLevel)
-		{
-			SpellCast ignored;
-			return TryCast(theBoard, theDef, theCaster, theAim, theSelector, theLevel, out ignored);
+			return TryCast(theBoard, theDef, theCaster, theAim, theSelector, out ignored);
 		}
 
 		private static void RefundPaidCost(object boardObject, SpellDefinition theDef, SpellCast cast, bool costWaived)
@@ -409,7 +414,13 @@ namespace MagicEdition.Spells
 			catch (Exception ex) { SpellLogger.Warn("RefundPaidCost exception: " + ex.Message); }
 		}
 
-		public static bool TryCast(object theBoard, SpellDefinition theDef, SpellCaster theCaster, SpellAimPoint theAim, SpellTargetSelector theSelector, int theLevel, out SpellCast theCast)
+		public static bool TryCast(object theBoard, SpellDefinition theDef, SpellCaster theCaster, SpellAimPoint theAim, SpellTargetSelector theSelector, out SpellCast theCast)
+		{
+			return TryCast(theBoard, theDef, theCaster, theAim, theSelector, out theCast, null);
+		}
+
+		/// <summary>与 6 参 TryCast 相同，但允许在施法管线启动前预置 cast.Variables（数值/布尔变量可直接被 DamageFormula/DurationFormula 等公式读取）。</summary>
+		public static bool TryCast(object theBoard, SpellDefinition theDef, SpellCaster theCaster, SpellAimPoint theAim, SpellTargetSelector theSelector, out SpellCast theCast, Dictionary<string, object> theInitialVariables)
 		{
 			theCast = null;
 			object boardObject = theBoard ?? ModDebugApi.CurrentBoard;
@@ -418,6 +429,11 @@ namespace MagicEdition.Spells
 			BoardRuntime rt = GetRuntime(boardObject, true);
 			SpellBoard board = new SpellBoard(boardObject);
 			SpellCast cast = new SpellCast();
+			if (theInitialVariables != null)
+			{
+				foreach (KeyValuePair<string, object> kv in theInitialVariables)
+					if (!string.IsNullOrEmpty(kv.Key) && kv.Value != null) cast.Variables[kv.Key] = kv.Value;
+			}
 			cast.RuntimeId = rt.NextId++;
 			cast.Definition = theDef; cast.BoardObject = boardObject;
 			cast.Aim = board.NormalizeAim(theAim);
@@ -426,7 +442,6 @@ namespace MagicEdition.Spells
 			cast.Binding = theDef.Lifecycle != null ? theDef.Lifecycle.Binding : SpellBinding.Location;
 			cast.StartedTick = rt.CurrentTick;
 			cast.RemainingTicks = 0;
-			cast.Level = Math.Max(1, Math.Min(Math.Max(1, theDef.MaxLevel), theLevel));
 			SpellContext ctx = MakeContext(rt, cast);
 			tDepth++;
 			try

@@ -451,8 +451,7 @@ namespace MagicEdition.Spells
 						}
 						if (name == "pi") return Math.PI;
 						if (name == "e") return Math.E;
-						if (name == "level") return this.mCtx.Spell != null && this.mCtx.Spell.Cast != null ? this.mCtx.Spell.Cast.Level : 0;
-						float var; if (this.mCtx.Variables.TryGetValue(t.Text, out var)) return var;
+												float var; if (this.mCtx.Variables.TryGetValue(t.Text, out var)) return var;
 						ModStatDefinition sd = StatSystem.GetStat(t.Text); if (sd != null) return StatSystem.Compute(this.mCtx.Spell != null ? this.mCtx.Spell.TheBoard : null, t.Text, sd.BaseValue);
 						if (string.Equals(t.Text, "targets", StringComparison.OrdinalIgnoreCase) && this.mCtx.Spell != null) return this.mCtx.Spell.Cast.Targets.Count;
 						return 0;

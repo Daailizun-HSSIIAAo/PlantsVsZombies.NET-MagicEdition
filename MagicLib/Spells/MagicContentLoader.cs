@@ -38,7 +38,7 @@ namespace MagicEdition.Spells
 	internal static class MagicSchemaAudit
 	{
 		internal static readonly HashSet<string> RootFields = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "schemaVersion", "owner", "contentOwner", "locale", "resources", "statuses", "reactions", "spells", "coins", "gridItems", "zombieArchetypes", "vfx", "reactionSettings", "plants", "projectiles", "attachments", "meta", "version" };
-		internal static readonly HashSet<string> SpellFields = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "id", "name", "description", "glyph", "school", "schoolId", "targeting", "activation", "lifecycle", "cost", "unlock", "startsUnlocked", "unlockHint", "hidden", "hiddenFromBook", "exclusivity", "usableBy", "tags", "query", "effectGraph", "effects", "autocast", "autoCast", "release", "preview", "binding", "castTimeTicks", "maxLevel", "chargesMax", "chargesInitial", "chargeBankMax", "initialCharges", "cooldownTicks", "castRangeTiles", "cooldown", "castRange", "level", "stacks", "durationTicks", "icon", "image", "schoolRank", "owner", "isDataDriven", "passive", "trigger", "triggerWhen", "condition", "target", "value", "radius", "damage", "heal", "tickIntervalTicks" };
+		internal static readonly HashSet<string> SpellFields = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "id", "name", "description", "glyph", "school", "schoolId", "targeting", "activation", "lifecycle", "cost", "unlock", "startsUnlocked", "unlockHint", "hidden", "hiddenFromBook", "exclusivity", "usableBy", "tags", "query", "effectGraph", "effects", "autocast", "autoCast", "release", "preview", "binding", "castTimeTicks", "chargesMax", "chargesInitial", "chargeBankMax", "initialCharges", "cooldownTicks", "castRangeTiles", "cooldown", "castRange", "stacks", "durationTicks", "icon", "image", "schoolRank", "owner", "isDataDriven", "passive", "trigger", "triggerWhen", "condition", "target", "value", "radius", "damage", "heal", "tickIntervalTicks", "power", "fusionOnly", "weight" };
 		internal static void AuditFields(JObject o, HashSet<string> known, string context, MagicLoadReport report)
 		{
 			if (o == null || report == null) return;
@@ -370,6 +370,7 @@ namespace MagicEdition.Spells
 				ValidateCrossReferences(root, report);
 			}
 			catch (Exception ex) { report.Errors.Add("root: " + ex.Message); }
+			try { SpellFusion.RefreshInferredPowers(); } catch (Exception ex) { SpellLogger.Warn("RefreshInferredPowers after JSON load failed: " + ex.Message); }
 			return report;
 		}
 
@@ -524,7 +525,7 @@ namespace MagicEdition.Spells
 			def.CastRangeTiles = Int(o, "castRangeTiles", -1);
 			def.CooldownTicks = Int(o, "cooldownTicks", 0);
 			def.ChargeBankMax = Int(o, "chargesMax", 0); def.ChargeInitial = Int(o, "chargesInitial", -1);
-			def.DeckCost = Math.Max(1, Int(o, "deckCost", 1)); def.MaxLevel = Math.Max(1, Int(o, "maxLevel", 1)); def.UnlockCost = Math.Max(0, Int(o, "unlockCost", 0));
+			def.DeckCost = Math.Max(1, Int(o, "deckCost", 1)); def.UnlockCost = Math.Max(0, Int(o, "unlockCost", 0));
 			def.StartsUnlocked = Bool(o, "startsUnlocked", false); def.UnlockHint = Loc(o["unlockHint"], string.Empty);
 			// 只有玩家可用的法术才允许自行设定解锁条件；其他对象绑定的法术忽略任何 unlock 配置，遇到并使用后自动解锁。
 			if (def.IsUsableBy(SpellUsageFlags.Player))
@@ -540,6 +541,15 @@ namespace MagicEdition.Spells
 			}
 			def.IconGlyph = Str(o, "glyph", "✦"); def.VfxId = Str(o, "vfx", string.Empty);
 			def.HiddenFromBook = Bool(o, "hidden", false);
+			if (o["power"] != null)
+			{
+				float power = Float(o, "power", 1f);
+				def.Power = (float.IsNaN(power) || float.IsInfinity(power) || power < 0f) ? 1f : power; // setter 同时置 HasExplicitPower=true
+			}
+			else { def.SetInferredPower(1f); def.HasExplicitPower = false; }
+			float spellWeight = Float(o, "weight", 1f);
+			def.Weight = (float.IsNaN(spellWeight) || float.IsInfinity(spellWeight) || spellWeight < 0f) ? 1f : spellWeight;
+			def.FusionOnly = Bool(o, "fusionOnly", def.FusionOnly);
 			def.Image = ParseImage(o["image"]);
 			if (def.Image == null && o["imageArt"] != null) def.Image = SpellImageDefinition.Art(Str(o, "imageArt", string.Empty));
 			if (def.Image == null && o["vanillaImage"] != null) def.Image = SpellImageDefinition.Atlas(Str(o, "vanillaImage", string.Empty));
@@ -555,8 +565,7 @@ namespace MagicEdition.Spells
 				def.AutoCastInitialDelayTicks = Int(autoCast, "initialDelayTicks", def.AutoCastIntervalTicks);
 				def.AutoCastJitterTicks = Math.Max(0, Int(autoCast, "jitterTicks", 0));
 				def.AutoCastMaxCasts = Math.Max(0, Int(autoCast, "maxCasts", 0));
-				def.AutoCastLevel = Math.Max(1, Int(autoCast, "level", 1));
-				def.AutoCastCondition = Str(autoCast, "when", Str(autoCast, "condition", string.Empty));
+								def.AutoCastCondition = Str(autoCast, "when", Str(autoCast, "condition", string.Empty));
 				def.AutoCastPersistId = Str(autoCast, "persistId", string.Empty);
 				JToken attach = autoCast["target"] ?? autoCast["attachTo"] ?? autoCast["on"];
 				if (attach != null && attach.Type != JTokenType.Null)

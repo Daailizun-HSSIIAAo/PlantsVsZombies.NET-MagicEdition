@@ -37,7 +37,7 @@ namespace MagicEdition.Gameplay
 			SpellDefinition burst = MagicSpellCatalog.Get("magic_edition:sun_burst");
 			AutoCastOptions opt = new AutoCastOptions
 			{
-				InitialDelayTicks = burst != null && burst.HasAutoCast ? burst.AutoCastInitialDelayTicks : 300, JitterTicks = burst != null && burst.HasAutoCast ? burst.AutoCastJitterTicks : 30, PersistId = persistId, MaxCasts = burst != null && burst.HasAutoCast ? burst.AutoCastMaxCasts : 0, CancelOnCasterDeath = true, Level = burst != null && burst.HasAutoCast ? burst.AutoCastLevel : 1,
+				InitialDelayTicks = burst != null && burst.HasAutoCast ? burst.AutoCastInitialDelayTicks : 300, JitterTicks = burst != null && burst.HasAutoCast ? burst.AutoCastJitterTicks : 30, PersistId = persistId, MaxCasts = burst != null && burst.HasAutoCast ? burst.AutoCastMaxCasts : 0, CancelOnCasterDeath = true,
 				ShouldCast = delegate(SpellTarget t)
 				{
 					if (!t.IsValid || burst == null) return false;
@@ -55,7 +55,7 @@ namespace MagicEdition.Gameplay
 			SpellDefinition summon = MagicSpellCatalog.Get("magic_edition:portal_summon");
 			AutoCastOptions opt = new AutoCastOptions
 			{
-				InitialDelayTicks = summon != null && summon.HasAutoCast ? summon.AutoCastInitialDelayTicks : 400, JitterTicks = summon != null && summon.HasAutoCast ? summon.AutoCastJitterTicks : 0, PersistId = persistId, MaxCasts = summon != null && summon.HasAutoCast ? summon.AutoCastMaxCasts : 3, CancelOnCasterDeath = true, Level = summon != null && summon.HasAutoCast ? summon.AutoCastLevel : 1,
+				InitialDelayTicks = summon != null && summon.HasAutoCast ? summon.AutoCastInitialDelayTicks : 400, JitterTicks = summon != null && summon.HasAutoCast ? summon.AutoCastJitterTicks : 0, PersistId = persistId, MaxCasts = summon != null && summon.HasAutoCast ? summon.AutoCastMaxCasts : 3, CancelOnCasterDeath = true,
 				OnExhausted = delegate(SpellTarget t) { try { if (item != null && item.IsValid) item.Remove(); } catch { } }
 			};
 			return opt;

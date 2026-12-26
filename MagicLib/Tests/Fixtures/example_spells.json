@@ -159,7 +159,7 @@
       "maxLevel": 3,
       "unlock": { "type": "always" },
       "effectGraph": [
-        { "op": "damage", "amount": "48 * (1 + 0.25 * level)", "target": "query_result" },
+        { "op": "damage", "amount": "48 * (1 + 0.25)", "target": "query_result" },
         { "op": "apply_status", "statusId": "magic_edition:burn", "durationTicks": 140, "stacks": 1 },
         { "op": "play_vfx", "id": "fx_fireball_impact", "at": "aim" }
       ]
@@ -174,7 +174,7 @@
       "tags": ["poison", "zone", "duration"],
       "glyph": "雾",
       "targeting": "point",
-      "lifecycle": { "mode": "duration", "durationTicks": 300, "durationFormula": "300 * (1 + 0.25 * max(0, level - 1))", "tickIntervalTicks": 25, "binding": "location" },
+      "lifecycle": { "mode": "duration", "durationTicks": 300, "durationFormula": "300", "tickIntervalTicks": 25, "binding": "location" },
       "cost": { "sun": 175, "cooldownTicks": 180 },
       "maxLevel": 2,
       "unlock": { "type": "always" },
@@ -219,7 +219,7 @@
       "maxLevel": 2,
       "unlock": { "type": "kill_zombies", "count": 10, "description": "累计击杀 10 只僵尸后解锁" },
       "effectGraph": [
-        { "op": "damage", "amount": "46 * (1 + 0.25 * level)", "target": "query_result" },
+        { "op": "damage", "amount": "46 * (1 + 0.25)", "target": "query_result" },
         { "op": "play_vfx", "id": "fx_thorn_burst", "at": "aim" }
       ]
     },
@@ -242,7 +242,7 @@
       "unlock": { "type": "kill_zombies", "count": 60, "description": "累计击杀 60 只僵尸后解锁" },
       "unlockHint": "消耗奥术领悟参悟；可在法师向日葵/多次施法中积攒领悟。",
       "effectGraph": [
-        { "op": "damage", "amount": "190 * (1 + 0.25 * level)", "target": "query_result" },
+        { "op": "damage", "amount": "190 * (1 + 0.25)", "target": "query_result" },
         { "op": "apply_status", "statusId": "magic_edition:burn", "durationTicks": 240, "stacks": 2 },
         { "op": "place_obstacle", "kind": "crater" },
         { "op": "play_vfx", "id": "fx_meteor_impact", "at": "aim" }
@@ -279,7 +279,7 @@
       "tags": ["light", "sun", "duration"],
       "glyph": "雨",
       "targeting": "none",
-      "lifecycle": { "mode": "duration", "durationTicks": 200, "durationFormula": "200 * (1 + 0.25 * max(0, level - 1))", "tickIntervalTicks": 20, "binding": "board" },
+      "lifecycle": { "mode": "duration", "durationTicks": 200, "durationFormula": "200", "tickIntervalTicks": 20, "binding": "board" },
       "cost": { "cooldownTicks": 360 },
       "maxLevel": 2,
       "unlock": { "type": "always" },
@@ -318,7 +318,7 @@
       "glyph": "咒",
       "targeting": "entity",
       "query": { "type": "nearest", "count": 1, "of": { "type": "zombie" }, "maxDistance": 430 },
-      "lifecycle": { "mode": "duration", "durationTicks": 250, "durationFormula": "250 * (1 + 0.25 * max(0, level - 1))", "tickIntervalTicks": 25, "binding": "target" },
+      "lifecycle": { "mode": "duration", "durationTicks": 250, "durationFormula": "250", "tickIntervalTicks": 25, "binding": "target" },
       "cost": { "sun": 100, "cooldownTicks": 220 },
       "maxLevel": 2,
       "unlock": { "type": "kill_zombies", "count": 30, "description": "累计击杀 30 只僵尸后解锁" },
@@ -342,7 +342,7 @@
       "maxLevel": 3,
       "unlock": { "type": "clear_level", "level": 3, "description": "通关任意模式第 3 关后解锁" },
       "effectGraph": [
-        { "op": "chain_damage", "jumps": 4, "jumpRadius": 280, "amount": "34 * (1 + 0.25 * level)", "statusId": "magic_edition:shocked", "statusTicks": 80 }
+        { "op": "chain_damage", "jumps": 4, "jumpRadius": 280, "amount": "34 * (1 + 0.25)", "statusId": "magic_edition:shocked", "statusTicks": 80 }
       ]
     },
     {
@@ -418,7 +418,7 @@
       "school": "Light",
       "usableBy": ["plant"],
       "activation": "passive",
-      "autocast": { "intervalTicks": 300, "initialDelayTicks": 300, "jitterTicks": 30, "maxCasts": 0, "level": 1 },
+      "autocast": { "intervalTicks": 300, "initialDelayTicks": 300, "jitterTicks": 30, "maxCasts": 0 },
       "tags": ["light", "sun", "autocast"],
       "glyph": "阳",
       "hidden": true,
@@ -437,7 +437,7 @@
       "school": "Spirit",
       "usableBy": ["special"],
       "activation": "passive",
-      "autocast": { "intervalTicks": 400, "initialDelayTicks": 400, "jitterTicks": 0, "maxCasts": 3, "level": 1 },
+      "autocast": { "intervalTicks": 400, "initialDelayTicks": 400, "jitterTicks": 0, "maxCasts": 3 },
       "tags": ["spirit", "summon", "autocast"],
       "glyph": "门",
       "hidden": true,
@@ -480,11 +480,11 @@
       "targeting": "point_and_entity",
       "query": { "type": "zombie", "withinRadiusOf": { "ref": "aim", "r": 130 } },
       "lifecycle": { "mode": "instant", "binding": "location" },
-      "cost": { "sun": 75, "sunFormula": "75 * (1 - 0.15 * level)", "cooldownTicks": 80 },
+      "cost": { "sun": 75, "sunFormula": "75 * (1 - 0.15)", "cooldownTicks": 80 },
       "maxLevel": 3,
       "unlock": { "type": "always" },
       "effectGraph": [
-        { "op": "damage", "amount": "26 * (1 + 0.25 * level)", "target": "query_result" },
+        { "op": "damage", "amount": "26 * (1 + 0.25)", "target": "query_result" },
         { "op": "apply_status", "statusId": "magic_edition:frostbite", "durationTicks": 100, "stacks": 1 },
         { "op": "play_vfx", "id": "fx_frost_nova", "at": "aim" }
       ]
@@ -505,7 +505,7 @@
       "maxLevel": 2,
       "unlock": { "type": "clear_level", "level": 6, "description": "通关任意模式第 6 关后解锁" },
       "effectGraph": [
-        { "op": "damage", "amount": "70 * (1 + 0.25 * level)", "target": "query_result" },
+        { "op": "damage", "amount": "70 * (1 + 0.25)", "target": "query_result" },
         { "op": "play_vfx", "id": "fx_arcane_burst", "at": "aim" }
       ]
     }

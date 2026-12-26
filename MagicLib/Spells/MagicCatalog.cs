@@ -32,6 +32,7 @@ namespace MagicEdition.Spells
 				if (sDefs.TryGetValue(id, out existing) && existing != null && !string.Equals(existing.OwnerId, owner, StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("Spell Id collision: " + id);
 				sDefs[id] = theDefinition;
 			}
+			try { SpellFusion.RefreshInferredPowers(); } catch { } // 产物/原料晚于配方注册时也能及时补算推断法强
 			return theDefinition;
 		}
 

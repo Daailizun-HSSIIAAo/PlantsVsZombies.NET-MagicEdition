@@ -139,7 +139,7 @@ namespace MagicEdition.Spells
 				{
 					SpellAimPoint aim = new SpellAimPoint { Valid = true, Row = theTarget.Row, Col = theTarget.Col, X = theTarget.X, Y = theTarget.Y };
 					SpellCast rc;
-					ok = SpellSystem.TryCast(theBoard, rule.ReactionSpell, new NullCaster(), aim, new SingleTargetSelector(theTarget), 1, out rc);
+					ok = SpellSystem.TryCast(theBoard, rule.ReactionSpell, new NullCaster(), aim, new SingleTargetSelector(theTarget), out rc);
 				}
 				catch (Exception ex) { SpellLogger.Warn("Reaction effect exception (" + rule.Id + "): " + ex.Message); }
 				finally { tDepth--; }

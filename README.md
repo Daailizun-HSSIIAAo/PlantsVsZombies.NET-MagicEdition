@@ -178,20 +178,20 @@ Profile 的 `EncounteredSpells`。浏览页据此只渲染「至少遇到过一�
 `spells.json` 根字段 `schemaVersion: 1`，支持资源、状态、反应、法术、金币、格位物品、
 僵尸原型、植物、子弹、VFX、形态绑定与 `locale` 等数据段。加载器具备错误隔离与严格报告
 （未知 effect target / op 写入 `Errors`，未知根或法术字段写入 `Warnings`），并对全部
-`statusId`、`resourceId` 与资源公式引用做全量交叉校验。
+`statusId`、`resourceId` 与资源公式引用做全量交叉校验。法术还支持 `"power"`（法术强度，默认 1.0）与 `"fusionOnly"`（仅合成获得、禁直接选入），见 6.5 节。
 
 ### 4.1 成长与公式
 
-每张法术自己定义成长与数值，不依赖全局属性模板：
+每张法术自己定义数值与公式，不依赖全局属性模板，**不设法术升级/等级系统**：
 
-- `SpellCast.Level` 由 `TryCast` 裁剪到 `1..MaxLevel` 并随运行态存档保存；公式可直接用 `level`。
-- `cost.sunFormula` 定义阳光费用公式（如冰霜新星 `75 * (1 - 0.15 * level)`）。
-- `lifecycle.durationFormula` 定义持续时长公式（如毒雾 `300 * (1 + 0.25 * max(0, level - 1))`）。
+- 已移除法术等级设定（无 `MaxLevel`、`AutoCastLevel`、`SpellCast.Level`、`SpellBindingOptions.Level`，公式中也不再提供 `level` 变量）；所有法术按固定数值或其自身资源/属性公式施放。
+- `cost.sunFormula` 定义阳光费用公式（如 `75 * (1 - 0.15)` 或结合 `resource()` 的动态公式）。
+- `lifecycle.durationFormula` 定义持续时长公式（如固定时长 `300` 或自定义公式）。
 - 效果图节点 `amount` / `duration` / `radius` 支持公式字符串，默认逐目标求值
   （`perTarget: false` 可恢复共享值）。
 - `SpellFormula` 白名单递归下降，支持 `+ - * / % ^`、比较、逻辑 `&& || !`、
   `if(cond,a,b)`、`sign(x)`、`min/max/abs/floor/ceil/round/clamp/sqrt/lerp`，
-  以及 `stat/var/query/random/resource/resourceMax/res`、`target.*`、`level`、`pi/e`；
+  以及 `stat/var/query/random/resource/resourceMax/res`、`target.*`、`pi/e`；
   有长度与深度限制，不使用 `eval` 或反射。
 - `StatSystem` 提供 Add/Multiply/Override 与来源清理，供第三方按需使用。
 
@@ -255,7 +255,7 @@ Profile 的 `EncounteredSpells`。浏览页据此只渲染「至少遇到过一�
 ### 4.5 自动施法、行为脚本与形态绑定
 
 - 声明式自动施法：`autocast: { intervalTicks, initialDelayTicks, jitterTicks, maxCasts,
-  level, when, persistId, target }`；`target` 支持 `"plant:owner:content"`、
+  when, persistId, target }`；`target` 支持 `"plant:owner:content"`、
   `griditem:...`、`coin:...`、`zombie:...`、`projectile:...` 或结构化对象，
   由 `MagicGameplay.SyncDeclarativeAutoCasts` 幂等注册，读档时按实体存档 Id/位置重建。
   全局调用 `SpellAutoCastApi.RegisterDefinition(board, entity, def)` 可从模板一键注册。
@@ -285,8 +285,10 @@ Profile 的 `EncounteredSpells`。浏览页据此只渲染「至少遇到过一�
 | 自定义 `ModCoin` | 是（引擎 v4 + 实体 KV） | 定义 Id、坐标、速度、宽高/层序、计时字段、UseDefaultMotion；已收集/死亡不写入 |
 | 自定义格位属性 `ModGridAttribute` | 是（引擎 v4） | 仅活跃定义的命名空间 Id 与有值的单格/非默认行值 |
 | 生效自定义地图 | 是（引擎 v4） | 保存生效地图 Id，读档只重挂接规则元数据 |
-| 法术运行态 | 是（Board KV `magic.runtime.v1`） | 冷却、充能池、活跃/吟唱/休眠 Cast、等级、落点/目标/施法者、原语变量、延迟/周期到期、资源、自动施法代理、对象绑定、Zap 蓄能池；保存前由 Harmony 前缀同步 |
+| 法术运行态 | 是（Board KV `magic.runtime.v1`） | 冷却、充能池、活跃/吟唱/休眠 Cast、落点/目标/施法者、原语变量、延迟/周期到期、资源、自动施法代理、对象绑定、Zap 蓄能池；保存前由 Harmony 前缀同步 |
 | 进度 / 战斗配置 / 解锁统计 | 是（Profile 级 `Documents/userdata/magic_edition_profile.json`） | `BattleLoadout`（最多 6 个）、`HighestClearedLevel`、`ZombiesKilled`、`Wins`、`TotalCasts`、`PersistentResources`、`EncounteredSpells`；原子写、坏档降级、未知 Id 清理 |
+| 派系法术能量 | **仅关卡内**（棋盘 Board KV `magic.faction_energy.v1`，随关卡存档 MOD 段写入/读回；不进 Profile 档案） | 各非综合派系 `float` 能量；新开/重开关卡清零，`LevelLoaded` 自动从本关存档恢复；`comprehensive` 本身不建池 |
+| 僵尸法术星星渲染开关 | 是（`Mods/<ownerId>/mod_config.ini`） | `ModConfigRegistry` Toggle 项 `zombie_spell_stars_render`，默认开 |
 | 原版格位物品/金币/作物/棋盘 | 原版负责 | v4 仅追加，不重复写 |
 | 临时 VFX / Toast / 瞄准状态 | 否 | 瞬时视觉与 UI 状态 |
 
@@ -394,6 +396,8 @@ SpellBindings.CastActive(board, plantTarget, activeSpell, aim);
 PlantProducedSun / CustomEvent`；每 tick 全局预算 `MaxCastsPerTick=16`、嵌套深度上限 8，
 触发前快照、异常隔离。带 `PersistId` 的绑定进入 `magic.runtime.v1` 的 `bindings` 段，
 第三方可用 `SpellBindings.RegisterPersistFactory` 重建委托。主动法术不能注册被动触发。
+`CastActive` 对同一实体上同法术且 `CountActiveCasts = true`（默认）的有效绑定会先执行 `BeforeCast`（可 `ctx.Cancel` 取消），施法成功后累加该绑定的 `CastsDone`、触发 `AfterCast` 并受 `MaxCasts` 限制（到顶后移除绑定）；`CountActiveCasts = false` 或无匹配绑定时直接施法、不计数也不触发绑定回调。
+绑定触发（`TryFire` 与 `CastActive` 命中绑定）会自动把本次前的成功次数 `bindingCasts`（int）写入 `cast.Variables`：伤害等效果图公式可直接写 `10 + bindingCasts * 2` 或 `var('bindingCasts')`，`DurationFormula` 同样可读取该变量与 `cast.Variables` 中的数值/布尔项。回调中 `BeforeCast` 的 `ctx.CastsDone` 为本次前次数，`AfterCast` 已回写为本次后的新次数；效果内部通过 `SpellBindings.GetAll(board)` 读到的也是本次前的已成功次数（第 1 次为 0、第 2 次为 1），均可直接用于“越用越强”。
 
 ### 6.3 关卡法术配置（`MagicLevelLoadout`）
 
@@ -421,7 +425,96 @@ IsAvailable / IsUnlockedFor / ClearAll`；规则只在运行时存在，不写�
 - 可组合查询与效果图的详细接口见 `Spells/SpellQuery.cs`、`Spells/EffectGraph.cs`、
   `Spells/SpellTargets.cs`，零额外依赖即可在宿主 MOD 环境中引用。
 
-### 6.5 卸载与热重载
+### 6.5 法术强度 `Power` 与法术合成（`SpellFusion`）
+
+- `SpellDefinition.Power`（JSON `"power"`，浮点，默认 `1.0`）：法术强度，用于僵尸/精英抽法术点数预算（`ceil(基础点数 × Power × 当次倍率)`）、击杀能量结算（能量 += `Power`）与僵尸星星颜色分档。
+- **合成产物法强自动推断**：如果合成产物**没有显式设定法强**（代码未给 `Power` 赋值，且 JSON 中未写 `"power"` 字段，`HasExplicitPower == false`），其 `Power` 自动按配方推断：
+  - 公式：`产物 Power = 各原料有效 Power 的乘积 × 原料数量对应的倍率`；倍率直接复用抽取序号倍率规则（`ZombieSpellRollModule.GetCostMultiplier(null, 原料数 - 1)`），即 **2 个原料 ×1.5、3 个原料 ×2.25、4 个原料 ×3.375**……（默认步进 1.5 累乘）。
+  - 若某原料本身也是未显式设定法强的合成产物，先递归推断该原料的法强（带环状配方保护），再参与乘积。
+  - 显式设定的产物法强不会被覆盖：只要代码给 `Power` 赋过值，或 JSON 显式写了 `"power"`（哪怕写的是 `"power": 1.0`），`HasExplicitPower` 即为 `true`，始终按设定值算。
+  - 自动维护时机：`SpellFusion.RegisterRecipe / UnregisterRecipe / RemoveRecipesByOwner / ClearAllRecipes`、`MagicSpellCatalog.Register`、`MagicContentLoader.LoadJson` 后自动调用 `SpellFusion.RefreshInferredPowers()`；非显式设定的产物在配方移除后回退默认 `1.0`。可用 `SpellFusion.ComputeInferredPower(resultSpellId)` 按配方直接计算推断值，`resultDef.SetInferredPower(v)` 写入不标显式。
+- `SpellDefinition.FusionOnly`（JSON `"fusionOnly"`，默认 `false`）：标记「仅能通过特殊机制（如合成）获得」；即使已解锁也不会在选卡候选池出现，`MagicProfileStore.TryToggleLoadout` 也会拒绝直接选入。
+- `SpellDefinition.Weight`（JSON `"weight"`，浮点，默认 `1.0`）：法术默认抽取权重，与僵尸/精英法术表条目 `ZombieSpellPoolEntry.Weight` **同时存在、共同生效**（见 6.6 节）。
+- **「综合」派系**：`SpellFusion.EnsureSchool()` 幂等注册 `SchoolId = "comprehensive"`、`Name = "综合"` 的派系（Id 常量 `SpellFusion.SchoolId`）。浏览页遵循「未遇到过该派系法术不显示」；产物一旦合成会自动 `MagicProfileStore.GrantUnlock` 加入已解锁图鉴（写入 `GrantedSpells` 持久保存），但在浏览页仍保持 `FusionOnly` 不能直接选入。第三方手动 `OnModUnloading` 时 `SpellFusion` 配方由 `OnAnyModUnloading` 按 `OwnerId` 自动清理。
+
+注册配方（材料至少 2 个；注册后自动把产物设为 `SchoolId = "comprehensive"` 与 `FusionOnly = true`）：
+
+```csharp
+using MagicEdition.Spells;
+
+// A + B -> R（Unordered 默认 false 参数 Ordered=false：相邻即可，顺序不限）
+SpellFusion.RegisterRecipe("my_mod:fusion_result", "my_mod:mat_a", "my_mod:mat_b");
+// 或完整参数：Id、材料列表、产物 Id、是否严格顺序匹配
+SpellFusion.RegisterRecipe("my_mod:ord_recipe", new[] { "my_mod:a", "my_mod:b", "my_mod:c" }, "my_mod:r2", theOrdered: true);
+```
+
+两种触发方式均按最终规则实现：
+
+1. **方式一：同一对象绑定多个法术合成**（`EnableOnBinding` 默认 true）
+   - 只针对 `SpellBindings` 绑定到**植物/僵尸等世界实体**（`RawTarget != null`）身上的法术集合；玩家本人已选法术不参与。
+   - `SpellBindings.BindingAdded` 只把棋盘标脏，`SpellFusion.Tick(board)` 在安全时机检查：某配方材料多重集齐备时移除原料绑定、替换为产物绑定（继承首个原料 Options；产物为主动法术走 `BindActive`，被动法术走 `Bind`），每个目标每轮上限 8 次防死循环，产物自动授予图鉴解锁。不同实体之间不会跨对象凑材料。
+2. **方式二：选卡页相邻紧贴合成**（`EnableOnLoadout` 默认 true）
+   - 选卡页提供类似原版的「候选卡池 + 已选槽位顺序条」：法术卡右上角显示已选序号 `1..6`，底部筛选栏右侧显示 6 个已选槽位（按选择顺序排列），点击某槽位即取消该位置法术（不提供拖动/排序按钮，玩家自行取消后按目标顺序重选来调整相邻关系）。
+   - **选择阶段不执行合成、也不显示合成结果**：存档 `BattleLoadout` 始终保留玩家原始选择与顺序，方便反复调整。
+   - **进游戏后的运行时可用列表才合成**（`MagicLevelLoadout.GetAvailableSpellIds` 经 `SpellFusion.BuildRuntimeLoadout` 折算）：从左到右扫描连续相邻片段（材料数多者优先），命中配方则该段全部填为产物 Id——**产物重复占据原材料的多个槽位（返回列表长度严格不变，不释放空位）**；不相邻不合成。释放法术页与 `IsAvailable` / 释放前校验都使用这份运行时列表（释放页按运行时槽位顺序与重复项绘制卡片）。
+
+### 6.6 精英/僵尸抽取法术子模块（`ZombieSpellRollModule`）
+
+位于 `MagicLib/Gameplay/ZombieSpellRollModule.cs`（namespace `MagicEdition.Gameplay`），不修改全局僵尸原型定义，只对 `elite_waves` 出怪钩子命中的**当前这只僵尸实例**生效：
+
+- **自动挂载**：模块 `Initialize()` / 关卡开始 / `Tick` 时幂等反射查找 `EliteWaves.EliteWavesPostSpawnHooks` 并 `Register`，卸载时自动 `Dispose` 注销。
+- **法术表与双权重**：`rule.Spells` 为 `List<ZombieSpellPoolEntry> { SpellId, Weight }`；法术表权重 `Weight`（默认 1）与法术定义自带默认权重 `SpellDefinition.Weight`（JSON `"weight"`，默认 1）**同时存在**：条目有效权重 = `SpellDefinition.Weight × ZombieSpellPoolEntry.Weight`（两者默认都为 1，因此互不干扰、完全向后兼容；条目默认权重未指定即为 1 时自然等于法术默认权重）。任一项为 `0`（或负数/NaN）则该条目有效权重为 0，不参与当次权重随机。同 Id 多条法术表条目先合并条目权重；同一只僵尸**不允许重复抽中同一个法术**。可用 `ZombieSpellRollModule.GetEffectiveWeight(entry)` 查询某条目的有效权重。
+- **链式概率数组**：`rule.Probabilities` 默认 `{1, 0.5, 0.2, 0.1, 0.1}`，每一项可单独调整（如改成 `0.5, 0.25`）。**必须上一次抽中才抽下一次**：第 i 次判定未中（或 `p <= 0`）立即停止后续全部抽取，因此 `p1` 调成 `0.5` 且第 1 次未中时该怪就是 **0 个法术**。`MaxDraws` 默认最多 5 个（且不超过概率数组长度）。
+- **第 N 个法术精英点数倍率（系统 1 专用，默认累乘）**：第 1 个抽中时费用倍率为 `1`，第 2 个默认乘 `1.5`，第 3 个在已乘基础上再乘 `1.5`（即基础费用的 `2.25` 倍），第 4、5 个默认依次为 `3.375`、`5.0625`。`rule.CostStepMultiplier`（默认 `1.5`）可调整这个累乘步进；`rule.CostMultipliers`（`float[]`）可按抽取序号**逐项覆盖**最终倍率（索引 0 对应第 1 个，`0` 表示该次免费），数组未覆盖到的序号回退为 `CostStepMultiplier^i` 的累乘值。倍率同时作用于候选预算筛选与命中后的真扣点数（`ceil(basePoints × Power × 当次倍率)`）；`CostStepMultiplier` / `CostMultipliers` 均支持三档逐字段合并。系统 2 不考虑精英点数，倍率对其无效。可用 `ZombieSpellRollModule.GetCostMultiplier(rule, drawIndex)` 查询某次抽取的倍率。
+- **三档优先级（逐字段合并）**：**关卡单独设置（最高：自定义关卡 Id `SetCustomLevelRule` > 冒险关号 `SetLevelRule` > 游戏模式 `SetGameModeRule`）> 原型/精英单独设置（较高：`SetArchetypeRule` > 初始原型 > 原版基础类型 `SetVanillaZombieRule`）> 全局默认（最低：`SetGlobalRule`）**。`null` 字段向低层回退；`Spells` 显式设为空列表表示本层禁止抽法术。
+- **系统 1（真扣预算）**：基础点数取当前原型 `ZombiePoints`（普通新僵尸）或 `ElitePoints`（精英）或原版动态点数；容量为 `elite_waves` 传入的本波剩余精英预算池 `RemainingBudget`。每次概率判定通过后，先筛出「未抽中 + 当次费用 `ceil(basePoints × Power × 当次抽取倍率)` 不超出剩余容量」的候选，**为空（所有法术都不满足）则立即停止后续抽取并保留当前已抽到的配置**，否则按权重抽 1 个并累计当次费用，钩子返回值把这笔费用从当前波剩余预算中**真扣**。
+- **合成冲突过滤（`rule.AvoidFusionDrawConflicts`，默认 `true`，支持三档合并）**：根据 `SpellFusion` 已注册配方，在同一只怪本次抽取链（已抽到的法术列表）中过滤候选——①若某配方的产物 `ResultSpellId` 已被本次抽取抽中，则不再抽该配方的任何材料法术（如已抽中产物 F，A+B→F，则跳过 A 和 B）；②若候选法术 C 本身是某配方产物，且该配方的全部材料（按多重集匹配）已经包含在本次已抽中的法术里（即 C 现在就能合成出来），则不直接抽 C。两者满足其一即跳过该候选；若因此无候选则按原规则停止并保留已抽结果。设 `AvoidFusionDrawConflicts = false` 可关闭该限制。开发者也可直接调用 `ZombieSpellRollModule.IsFusionDrawBlocked(candidate, drawnSoFar)` 查询。
+- **系统 2（不考虑精英点数）**：`SystemKind == 2`（含系统 1 下非预定动态怪）直接按「链式概率 + 权重 + 不重复」临时抽取，不校验容量、不扣除预算（钩子恒返回 0）。
+- **僵尸施法挂载与费用**：抽中的法术以僵尸为 `EntityCaster`（`ExplicitFaction = Zombie`）按 `CastIntervalTicks`（默认 180 tick）定时 `SpellSystem.TryCast` 释放；僵尸死亡/失效后自动清理调度项。**模块不豁免任何费用**，完全按法术自身的 `Cost` 设计结算——例如配置 `SunCost(25)` 且棋盘阳光足够时会真实扣除阳光并施放，阳光不足则施放失败；开发者也可自定义 `SpellCost` 实现扣能量、扣资源或不消耗等任意规则。
+
+```csharp
+using MagicEdition.Gameplay;
+
+ZombieSpellRollModule.SetGlobalRule(new ZombieSpellRollRule {
+    Probabilities = new float[] { 1f, 0.2f, 0.05f },
+    MaxDraws = 3,
+    // 可选：第2个起累乘步进默认 1.5；也可逐项覆盖（未覆盖项仍按步进累乘）
+    // CostStepMultiplier = 1.5f,
+    // CostMultipliers = new float[] { 1f, 1.5f, 2.25f },
+    Spells = new List<ZombieSpellPoolEntry> { new ZombieSpellPoolEntry("my_mod:z_fire", 10f), new ZombieSpellPoolEntry("my_mod:z_ice", 3f) }
+});
+// 关卡覆盖（优先级最高）：本关第 1 次概率调为 0.5、第 2 次调为 0.25
+ZombieSpellRollModule.SetLevelRule(5, new ZombieSpellRollRule { Probabilities = new float[] { 0.5f, 0.25f } });
+```
+
+### 6.7 派系法术能量（内容侧 `MagicFactionEnergy`）
+
+位于内容工程 `Gameplay/MagicFactionEnergy.cs`（`MagicEdition.dll`，namespace `MagicEdition.Gameplay`），在 `MagicMod.OnModLoaded` 初始化、`OnModUnloading` 卸载清理内存订阅：
+
+- **能量类型与自动注册**：每个派系对应一份 `float` 能量。所有已注册派系（`SpellSchoolRegistry.All()`，含后续新注册的派系）会自动在能量表中注册 0 值条目；查询未知派系 `GetEnergy(id)` 也会自动建池返回 0。`comprehensive`（综合）本身不建能量池。
+- **击杀获取**：订阅 `ModLevelEventApi.ZombieDied`。被杀死的僵尸若持有某派系法术，则每个法术为该派系贡献 `Power`（法强）的能量（同一只僵尸有多个同派系法术时累加，例如两个火系 `Power=1.2/0.8` 共加 `2.0`）。非正数、NaN 或无穷的 `Power` 不产生能量。“持有法术”取自 `ZombieSpellRollModule.GetHeldSpells(board, zombie)`（包含抽取挂载的法术槽位与 `SpellBindings` 绑定到该僵尸身上的有效法术，按 Id 去重）。
+- **综合法术递归追溯**：`SchoolId == comprehensive` 的法术不直接给综合池加能量，而是查找其 `ResultSpellId` 对应的第一个合成配方（`SpellFusion`），沿 `Materials` 递归：原料仍是综合法术就继续向上追溯原料，直到取得所有底层非综合派系。**去重后每个底层派系各获得一次该综合法术的 `Power`**（例如 A火+B水→中级综合，中级综合+C土→顶级综合 Power 2.4，击杀持有顶级综合的僵尸：火、水、土各 +2.4）。带环状配方访问保护；找不到配方或追不到非综合原料时不产生能量。可用 `MagicFactionEnergy.ResolveEnergyFactions(spell)` 查询解析结果。
+- **查询与消耗 API**：每个方法同时提供不带 `board` 的便捷重载（默认作用于 `ActiveBoard` 当前活动棋盘）与显式指定棋盘的 `(object board, ...)` 重载：`GetEnergy([board,] schoolId)`、`GetAllEnergies([board])`、`GetRegisteredFactions([board])`、`AddEnergy([board,] schoolId, amount)`、`TrySpendEnergy([board,] schoolId, amount)`（余额不足不扣）、`ResetEnergy([board])`，以及 `SetActiveBoard(board)` 与变化事件 `event Action<string, float> EnergyChanged`（参数为派系 Id 与变化后的值）。纯计算接口 `ComputeKillRewards(spells)` 与直接结算接口 `GrantKillRewards([board,] spells)` / `NotifyZombieDied(board, zombie)` 也可供自定义触发使用。
+- **关卡内保存，不进档案**：能量按棋盘（关卡）隔离保存于内存，并实时写入该棋盘的 Board KV `magic.faction_energy.v1`（`ModSaveApi`），随原版 `Board.SaveToFile` 的 MOD 存档段一起落盘、读档时随 `ModSavePersistence.ApplyLoaded` 回到棋盘。新开/重开关卡触发 `LevelStarted` 时本关能量从 0 开始；读取关卡存档触发 `LevelLoaded` 时自动从 Board KV 恢复本关能量。不同关卡的能量互不干扰，**不写 `MagicProfileStore` 档案、不生成任何全局能量 json 文件**（旧版 `magic_faction_energy.json` 已废弃不再读写）。也可手动调用 `SaveBoard(board)` / `LoadBoard(board)` 或 `ExportBoardJson` / `RestoreFromJson` 序列化。
+
+### 6.8 僵尸法术星星渲染（支持库侧 `ZombieSpellStarRenderer`）
+
+位于 `MagicLib/Gameplay/ZombieSpellStarRenderer.cs`（`MagicLib.dll`，namespace `MagicEdition.Gameplay`），随 `MagicGameplay.BindEvents/UnbindEvents` 自动初始化与卸载：
+
+- **绘制位置与数量**：通过 `ModWorldRenderOrderApi` 在 `ModWorldRenderLayer.Top` 层绘制。对每个存活且持有法术的僵尸（`GetHeldSpells`），在其**动画视觉左上角**（`ModVisualBoundsApi` 左上点）绘制小五角星（外接半径 5 像素），**有几个法术画几颗**，每行 6 颗、行列间距 11 像素。无持有法术的僵尸不画。
+- **颜色按法术法强 `Power` 分档**：
+
+| 法强区间 | 颜色 | RGB |
+| --- | --- | --- |
+| `[0, 1)`（含 0 与负数） | 灰色 | `(152, 152, 160)` |
+| `[1, 2)` | 白色 | `(245, 245, 245)` |
+| `[2, 3)` | 绿色 | `(80, 225, 85)` |
+| `[3, 4)` | 黄色 | `(255, 222, 60)` |
+| `[4, +∞)` | 红色 | `(238, 62, 58)` |
+
+- **库配置开关（默认开启）**：在 `ModConfigRegistry` 注册 Toggle 按钮「渲染僵尸法术星星」（Id `zombie_spell_stars_render`，默认开），出现在游戏内 MOD 菜单的 `magic_edition` 配置页中，点击可关闭/开启星星渲染并持久化到 `mod_config.ini`。代码侧也可通过 `ZombieSpellStarRenderer.RenderEnabled` / `SetRenderEnabled(bool)` 控制；`GetStarColor(power)` 与 `BuildMarkers(board)` 为纯查询接口，可独立复用或断言。
+
+### 6.9 卸载与热重载
 
 `MagicMod.OnModUnloading` 清空运行时、UI、自动施法、拦截器、反应、注册表与资源；
 `ModEvents.ModUnloading` 按 Owner 清理其他 MOD 注册的拦截器、反应规则、法术定义、

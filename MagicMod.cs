@@ -35,6 +35,7 @@ namespace MagicEdition
 			// 读取/初始化进度（真实存档位于 userdata；verify 使用临时隔离路径，不污染玩家）。
 			MagicProfileStore.Reload();
 			MagicGameplay.BindEvents();
+			MagicFactionEnergy.Initialize();
 			if (!verify)
 			{
 				MagicUI.Initialize();
@@ -44,6 +45,7 @@ namespace MagicEdition
 			}
 			else
 			{
+				MagicFactionEnergySelfTest.Register();
 				MagicSelfTest.RunAndWrite(dir);
 			}
 		}
@@ -102,7 +104,10 @@ namespace MagicEdition
 		{
 			try { MagicProfileStore.SyncPersistentResources(ModSceneQuery.CurrentBoard()); } catch { }
 			try { MagicProfileStore.Save(); } catch { }
+			try { MagicFactionEnergy.Shutdown(); } catch { }
 			MagicGameplay.UnbindEvents();
+			SpellFusion.Shutdown();
+			ZombieSpellRollModule.Shutdown();
 			MagicUI.Shutdown();
 			MagicDiagnosticsUi.Shutdown();
 			SpellSystem.Shutdown();

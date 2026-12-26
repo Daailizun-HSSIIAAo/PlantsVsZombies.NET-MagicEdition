@@ -1,0 +1,624 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+using System.Runtime.CompilerServices;
+using Lawn;
+using Lawn.Modding;
+using MagicEdition.Spells;
+
+namespace MagicEdition.Gameplay
+{
+	/// <summary>僵尸/精英法术表的一项：法术 Id 与法术表权重（Weight &lt;= 0 表示不参与抽取）。最终有效权重 = 法术定义默认权重 SpellDefinition.Weight × 本条目 Weight。</summary>
+	public sealed class ZombieSpellPoolEntry
+	{
+		public string SpellId = string.Empty;
+		public float Weight = 1f;
+
+		public ZombieSpellPoolEntry() { }
+		public ZombieSpellPoolEntry(string theSpellId, float theWeight = 1f) { this.SpellId = theSpellId ?? string.Empty; this.Weight = theWeight; }
+		public ZombieSpellPoolEntry Clone() { return new ZombieSpellPoolEntry(this.SpellId, this.Weight); }
+	}
+
+	/// <summary>
+	/// 僵尸/精英抽法术规则（支持部分字段覆盖，用于 全局默认 &lt; 原型/精英 &lt; 关卡 三档逐字段合并）：
+	/// 字段为 null 表示本层未显式设置，回退低优先级层；Spells 显式设为空列表表示本层禁止抽法术。
+	/// </summary>
+	public sealed class ZombieSpellRollRule
+	{
+		public const int DefaultMaxDraws = 5;
+		public static readonly float[] DefaultProbabilities = new float[] { 1f, 0.5f, 0.2f, 0.1f, 0.1f };
+		/// <summary>默认精英点数累乘步进：第 2 个法术费用 ×1.5，第 3 个在前者基础上再 ×1.5（即 2.25 倍），依此类推。</summary>
+		public const float DefaultCostStepMultiplier = 1.5f;
+
+		/// <summary>第 1~5 次抽取的独立概率（默认 1, 0.5, 0.2, 0.1, 0.1，可任意单独调整每一项）。链式判定：上一次抽中才抽下一次。</summary>
+		public float[] Probabilities;
+		/// <summary>最多抽取个数（默认 5，且不超过 Probabilities 数组长度）。</summary>
+		public int? MaxDraws;
+		/// <summary>候选法术表（带权重，同一只怪不允许重复抽中同一个法术）。</summary>
+		public List<ZombieSpellPoolEntry> Spells;
+		/// <summary>是否启用抽取（默认 true）。</summary>
+		public bool? Enabled;
+		/// <summary>抽中法术挂在僵尸身上的自动施法间隔（tick，默认 180）。</summary>
+		public int? CastIntervalTicks = null;
+		/// <summary>系统1（精英点数预算）下，第 2 个法术起每次在前一次倍率基础上累乘的步进倍率（默认 1.5：第1~5个默认倍率为 1、1.5、2.25、3.375、5.0625）。null 向低优先级层回退。</summary>
+		public float? CostStepMultiplier = null;
+		/// <summary>可选：按抽取序号（第1个、第2个……，从索引 0 起）逐项覆盖精英点数的最终倍率（相对基础费用，0 表示本次免费）。数组未覆盖到的序号回退为 CostStepMultiplier 的累乘值。仅影响系统1预算，系统2始终忽略。</summary>
+		public float[] CostMultipliers;
+		/// <summary>是否启用抽取的合成冲突过滤（默认 true）：①某配方的产物 F 已被本次抽取抽中，则不再抽该配方的任何材料法术；②候选法术 C 是某配方产物且该配方材料已全部包含在本次已抽中的法术里，则不直接抽 C。</summary>
+		public bool? AvoidFusionDrawConflicts;
+
+		public static ZombieSpellRollRule CreateDefault()
+		{
+			return new ZombieSpellRollRule { Probabilities = (float[])DefaultProbabilities.Clone(), MaxDraws = DefaultMaxDraws, Spells = null, Enabled = true, CastIntervalTicks = 180, CostStepMultiplier = DefaultCostStepMultiplier, CostMultipliers = null, AvoidFusionDrawConflicts = true };
+		}
+
+		public ZombieSpellRollRule Clone()
+		{
+			return new ZombieSpellRollRule
+			{
+				Probabilities = this.Probabilities != null ? (float[])this.Probabilities.Clone() : null,
+				MaxDraws = this.MaxDraws,
+				Spells = this.Spells != null ? this.Spells.Select(s => s.Clone()).ToList() : null,
+				Enabled = this.Enabled,
+				CastIntervalTicks = this.CastIntervalTicks,
+				CostStepMultiplier = this.CostStepMultiplier,
+				CostMultipliers = this.CostMultipliers != null ? (float[])this.CostMultipliers.Clone() : null,
+				AvoidFusionDrawConflicts = this.AvoidFusionDrawConflicts
+			};
+		}
+
+		public static ZombieSpellRollRule Merge(ZombieSpellRollRule global, ZombieSpellRollRule archetype, ZombieSpellRollRule level)
+		{
+			ZombieSpellRollRule result = CreateDefault();
+			ZombieSpellRollRule[] layers = new ZombieSpellRollRule[] { global, archetype, level }; // 低到高
+			foreach (ZombieSpellRollRule l in layers)
+			{
+				if (l == null) continue;
+				if (l.Probabilities != null && l.Probabilities.Length > 0) result.Probabilities = (float[])l.Probabilities.Clone();
+				if (l.MaxDraws.HasValue) result.MaxDraws = l.MaxDraws.Value;
+				if (l.Spells != null) result.Spells = l.Spells.Select(s => s.Clone()).ToList();
+				if (l.Enabled.HasValue) result.Enabled = l.Enabled.Value;
+				if (l.CastIntervalTicks.HasValue) result.CastIntervalTicks = l.CastIntervalTicks.Value;
+				if (l.CostStepMultiplier.HasValue) result.CostStepMultiplier = l.CostStepMultiplier.Value;
+				if (l.CostMultipliers != null && l.CostMultipliers.Length > 0) result.CostMultipliers = (float[])l.CostMultipliers.Clone();
+				if (l.AvoidFusionDrawConflicts.HasValue) result.AvoidFusionDrawConflicts = l.AvoidFusionDrawConflicts.Value;
+			}
+			if (result.MaxDraws < 1) result.MaxDraws = DefaultMaxDraws;
+			if (result.Probabilities == null || result.Probabilities.Length == 0) result.Probabilities = (float[])DefaultProbabilities.Clone();
+			if (result.Spells == null) result.Spells = new List<ZombieSpellPoolEntry>();
+			if (result.CastIntervalTicks <= 0) result.CastIntervalTicks = 180;
+			float step = result.CostStepMultiplier ?? DefaultCostStepMultiplier;
+			result.CostStepMultiplier = (step <= 0f || float.IsNaN(step) || float.IsInfinity(step)) ? DefaultCostStepMultiplier : step;
+			return result;
+		}
+	}
+
+	/// <summary>
+	/// 精英/僵尸抽法术子模块（位于 MagicLib，不修改全局僵尸原型定义，只作用于 elite_waves 出怪时抽中的这一只僵尸实例）：
+	/// 通过反射挂接 EliteWaves.EliteWavesPostSpawnHooks：
+	/// - 系统 1（SystemKind=1）：按 链式概率 + 权重 + 不重复 抽取，当次费用 = ceil(点数 × Power × 当次抽取倍率)（默认倍率第1个×1、第2个起累乘×1.5），超过当前波剩余点数预算则筛选掉，命中后真扣剩余点数预算；
+	/// - 系统 2（SystemKind=2，含系统1下非预定动态怪）：直接临时抽取（链式概率 + 权重 + 不重复），不考虑精英点数、不校验也不扣除预算；
+	/// 抽中的法术绑定到这只僵尸实例身上定时自动施放（阵营 Zombie）；费用消耗与能否支付完全按法术自身 Cost 设计处理，本模块不做任何豁免。
+	/// </summary>
+	public static class ZombieSpellRollModule
+	{
+		private sealed class ReferenceComparer : IEqualityComparer<object>
+		{
+			public static readonly ReferenceComparer Instance = new ReferenceComparer();
+			public new bool Equals(object x, object y) { return ReferenceEquals(x, y); }
+			public int GetHashCode(object obj) { return obj == null ? 0 : RuntimeHelpers.GetHashCode(obj); }
+		}
+
+		private sealed class CastSlot
+		{
+			public SpellDefinition Spell;
+			public int IntervalTicks;
+			public int NextTick;
+		}
+
+		private sealed class ZombieCastState
+		{
+			public WeakReference ZombieRef;
+			public List<CastSlot> Slots = new List<CastSlot>();
+		}
+
+		private sealed class BoardCastBook
+		{
+			public readonly object Gate = new object();
+			public readonly Dictionary<object, ZombieCastState> States = new Dictionary<object, ZombieCastState>(ReferenceComparer.Instance);
+		}
+
+		private static readonly object sGate = new object();
+		private static readonly ConditionalWeakTable<object, BoardCastBook> sBoards = new ConditionalWeakTable<object, BoardCastBook>();
+		private static ZombieSpellRollRule sGlobalRule = ZombieSpellRollRule.CreateDefault();
+		private static readonly Dictionary<int, ZombieSpellRollRule> sByArchetypeId = new Dictionary<int, ZombieSpellRollRule>();
+		private static readonly Dictionary<int, ZombieSpellRollRule> sByVanillaType = new Dictionary<int, ZombieSpellRollRule>();
+		private static readonly Dictionary<string, ZombieSpellRollRule> sByCustomLevelId = new Dictionary<string, ZombieSpellRollRule>(StringComparer.OrdinalIgnoreCase);
+		private static readonly Dictionary<int, ZombieSpellRollRule> sByAdventureLevel = new Dictionary<int, ZombieSpellRollRule>();
+		private static readonly Dictionary<int, ZombieSpellRollRule> sByGameMode = new Dictionary<int, ZombieSpellRollRule>();
+
+		private static readonly Random sRandom = new Random();
+		private static IDisposable sHookHandle;
+		private static Type sContextType;
+		private static PropertyInfo sPropBoard, sPropZombie, sPropWave, sPropSystemKind, sPropConverted, sPropBaseType, sPropFinalArchetype, sPropRemaining;
+		private static Func<object, int> sHookCallback;
+
+		public static bool IsHookRegistered { get { return sHookHandle != null; } }
+
+		public static void Initialize()
+		{
+			EnsureHookRegistered();
+		}
+
+		public static void Shutdown()
+		{
+			lock (sGate)
+			{
+				if (sHookHandle != null) { try { sHookHandle.Dispose(); } catch { } sHookHandle = null; }
+				sGlobalRule = ZombieSpellRollRule.CreateDefault();
+				sByArchetypeId.Clear(); sByVanillaType.Clear(); sByCustomLevelId.Clear(); sByAdventureLevel.Clear(); sByGameMode.Clear();
+			}
+		}
+
+		// ================= 规则配置 API =================
+		public static void SetGlobalRule(ZombieSpellRollRule rule) { lock (sGate) sGlobalRule = rule; }
+		public static ZombieSpellRollRule GetGlobalRule() { lock (sGate) return sGlobalRule != null ? sGlobalRule.Clone() : null; }
+
+		public static void SetArchetypeRule(int archetypeId, ZombieSpellRollRule rule)
+		{
+			lock (sGate) { if (rule == null) sByArchetypeId.Remove(archetypeId); else sByArchetypeId[archetypeId] = rule.Clone(); }
+		}
+		public static void SetArchetypeRule(string archetypeKey, ZombieSpellRollRule rule)
+		{
+			if (string.IsNullOrWhiteSpace(archetypeKey)) return;
+			int id = ModContentRegistry.GetZombieArchetypeId(archetypeKey.Trim());
+			if (id > 0) SetArchetypeRule(id, rule);
+			else SpellLogger.Warn("ZombieSpellRollModule: unknown archetype key ignored: " + archetypeKey);
+		}
+		public static void ClearArchetypeRule(int archetypeId) { lock (sGate) sByArchetypeId.Remove(archetypeId); }
+
+		public static void SetVanillaZombieRule(ZombieType type, ZombieSpellRollRule rule) { SetVanillaZombieRule((int)type, rule); }
+		public static void SetVanillaZombieRule(int baseZombieType, ZombieSpellRollRule rule)
+		{
+			lock (sGate) { if (rule == null) sByVanillaType.Remove(baseZombieType); else sByVanillaType[baseZombieType] = rule.Clone(); }
+		}
+		public static void ClearVanillaZombieRule(ZombieType type) { SetVanillaZombieRule(type, null); }
+
+		/// <summary>自定义关卡单独配置（优先级最高的关卡层；key 与 ModLevelRegistry.CurrentLevelId 对应）。</summary>
+		public static void SetCustomLevelRule(string customLevelId, ZombieSpellRollRule rule)
+		{
+			if (string.IsNullOrWhiteSpace(customLevelId)) return;
+			string key = customLevelId.Trim();
+			lock (sGate) { if (rule == null) sByCustomLevelId.Remove(key); else sByCustomLevelId[key] = rule.Clone(); }
+		}
+		/// <summary>冒险关卡号配置（1~50）。</summary>
+		public static void SetLevelRule(int adventureLevel, ZombieSpellRollRule rule)
+		{
+			lock (sGate) { if (rule == null) sByAdventureLevel.Remove(adventureLevel); else sByAdventureLevel[adventureLevel] = rule.Clone(); }
+		}
+		/// <summary>按游戏模式（GameMode 或 (int)GameMode）配置。</summary>
+		public static void SetGameModeRule(GameMode gameMode, ZombieSpellRollRule rule) { SetGameModeRule((int)gameMode, rule); }
+		public static void SetGameModeRule(int gameMode, ZombieSpellRollRule rule)
+		{
+			lock (sGate) { if (rule == null) sByGameMode.Remove(gameMode); else sByGameMode[gameMode] = rule.Clone(); }
+		}
+		public static void ClearAllRules()
+		{
+			lock (sGate)
+			{
+				sGlobalRule = ZombieSpellRollRule.CreateDefault();
+				sByArchetypeId.Clear(); sByVanillaType.Clear(); sByCustomLevelId.Clear(); sByAdventureLevel.Clear(); sByGameMode.Clear();
+			}
+		}
+
+		/// <summary>按 关卡（自定义关卡Id &gt; 冒险关号 &gt; 模式）&gt; 原型/精英（当前转化原型 &gt; 初始原型 &gt; 原版基础类型）&gt; 全局 逐字段合并出当前生效规则。</summary>
+		public static ZombieSpellRollRule ResolveEffectiveRule(object board, int baseZombieType, int currentArchetypeId, int initialArchetypeId = 0)
+		{
+			int gameMode = -1, level = -1; string customLevelId = null;
+			if (board != null)
+			{
+				try { gameMode = ModSceneQuery.GameMode(board); } catch { }
+				try { level = ModSceneQuery.Level(board); } catch { }
+				try { customLevelId = ModLevelRegistry.CurrentLevelId; } catch { }
+			}
+			ZombieSpellRollRule levelRule = null;
+			lock (sGate)
+			{
+				if (!string.IsNullOrEmpty(customLevelId)) sByCustomLevelId.TryGetValue(customLevelId, out levelRule);
+				if (levelRule == null && level >= 1 && level <= 50) sByAdventureLevel.TryGetValue(level, out levelRule);
+				if (levelRule == null && gameMode >= 0) sByGameMode.TryGetValue(gameMode, out levelRule);
+
+				ZombieSpellRollRule archRule = null;
+				if (currentArchetypeId > 0) sByArchetypeId.TryGetValue(currentArchetypeId, out archRule);
+				if (archRule == null && initialArchetypeId > 0 && initialArchetypeId != currentArchetypeId) sByArchetypeId.TryGetValue(initialArchetypeId, out archRule);
+				if (archRule == null) sByVanillaType.TryGetValue(baseZombieType, out archRule);
+				return ZombieSpellRollRule.Merge(sGlobalRule, archRule, levelRule);
+			}
+		}
+
+		// ================= 抽取核心 =================
+		/// <summary>法术费用 = 基础点数 × 法术强度 Power（向上取整为非负整数点数；Power 非法或负数按 0 处理）。</summary>
+		public static int ComputeSpellCost(int basePoints, float power)
+		{
+			return ComputeSpellCost(basePoints, power, 1f);
+		}
+
+		/// <summary>带抽取序号倍率的法术费用 = 基础点数 × Power × 抽取倍率（向上取整为非负整数点数；倍率非法或为负按 0 处理）。</summary>
+		public static int ComputeSpellCost(int basePoints, float power, float drawMultiplier)
+		{
+			if (basePoints <= 0) return 0;
+			if (float.IsNaN(power) || float.IsInfinity(power) || power < 0f) power = 0f;
+			if (float.IsNaN(drawMultiplier) || float.IsInfinity(drawMultiplier) || drawMultiplier < 0f) drawMultiplier = 0f;
+			double cost = Math.Ceiling(basePoints * (double)power * (double)drawMultiplier - 1e-6);
+			if (cost >= int.MaxValue) return int.MaxValue;
+			return Math.Max(0, (int)cost);
+		}
+
+		/// <summary>
+		/// 获取第 drawIndex 次抽取（0 起：0=第1个，1=第2个……）对应的精英点数倍率。
+		/// 优先取 rule.CostMultipliers[drawIndex]（有效且 &gt;=0 时），否则回退为 CostStepMultiplier（默认 1.5）的 drawIndex 次方，即默认 1、1.5、2.25、3.375……
+		/// </summary>
+		public static float GetCostMultiplier(ZombieSpellRollRule rule, int drawIndex)
+		{
+			if (drawIndex < 0) return 1f;
+			if (rule != null && rule.CostMultipliers != null && drawIndex < rule.CostMultipliers.Length)
+			{
+				float m = rule.CostMultipliers[drawIndex];
+				if (!float.IsNaN(m) && !float.IsInfinity(m) && m >= 0f) return m;
+			}
+			if (drawIndex == 0) return 1f;
+			float step = (rule != null && rule.CostStepMultiplier.HasValue) ? rule.CostStepMultiplier.Value : ZombieSpellRollRule.DefaultCostStepMultiplier;
+			if (step <= 0f || float.IsNaN(step) || float.IsInfinity(step)) step = ZombieSpellRollRule.DefaultCostStepMultiplier;
+			double val = Math.Pow(step, drawIndex);
+			if (double.IsNaN(val) || val >= float.MaxValue) return float.MaxValue;
+			return (float)val;
+		}
+
+		/// <summary>
+		/// 纯抽取算法（无副作用、不写存档、不依赖棋盘，便于自检与复用）：
+		/// - 第 i 次抽取独立概率 probs[i-1]：若概率 &lt;= 0 或随机判定未中，立即停止后续所有抽取（必须上一次抽中才抽下一次）；
+		/// - 候选 = 法术表中「未在本只怪抽中过 + 权重 &gt; 0 + 法术存在 + 未触发合成冲突过滤(AvoidFusionDrawConflicts) +（useBudget 时）当次费用不超过剩余容量(remainingCapacity - 已花费用)」；
+		/// - 当次费用 = ceil(basePoints × Power × 当次抽取倍率)，抽取倍率由 GetCostMultiplier(rule, i) 给出（默认第1个×1、第2个×1.5、第3个×2.25……）；
+		/// - 候选为空（所有法术都不满足）则立即停止后续抽取并保留当前已抽到的配置；否则按权重随机抽 1 个；
+		/// - useBudget=true 时按当次费用累计到 totalSpent（真扣语义）；useBudget=false 时忽略点数、倍率与容量。
+		/// </summary>
+		public static List<SpellDefinition> RollSpells(ZombieSpellRollRule rule, int basePoints, int remainingCapacity, bool useBudget, Func<double> nextUnit, out int totalSpent)
+		{
+			totalSpent = 0;
+			List<SpellDefinition> results = new List<SpellDefinition>();
+			if (rule == null || rule.Enabled == false || rule.Spells == null || rule.Spells.Count == 0) return results;
+
+			float[] probs = rule.Probabilities != null && rule.Probabilities.Length > 0 ? rule.Probabilities : ZombieSpellRollRule.DefaultProbabilities;
+			int maxDraws = rule.MaxDraws ?? ZombieSpellRollRule.DefaultMaxDraws;
+			if (maxDraws <= 0) maxDraws = ZombieSpellRollRule.DefaultMaxDraws;
+			maxDraws = Math.Min(maxDraws, probs.Length);
+
+			// 预解析合法法术池（同一 SpellId 多条时合并权重）
+			Dictionary<string, ZombieSpellPoolEntry> merged = new Dictionary<string, ZombieSpellPoolEntry>(StringComparer.OrdinalIgnoreCase);
+			foreach (ZombieSpellPoolEntry e in rule.Spells)
+			{
+				if (e == null || string.IsNullOrWhiteSpace(e.SpellId) || e.Weight <= 0f || float.IsNaN(e.Weight)) continue;
+				SpellDefinition def = MagicSpellCatalog.Get(e.SpellId);
+				if (def == null || !def.IsActive) continue;
+				ZombieSpellPoolEntry existing;
+				if (merged.TryGetValue(def.Id, out existing)) existing.Weight += e.Weight;
+				else merged[def.Id] = new ZombieSpellPoolEntry(def.Id, e.Weight) { SpellId = def.Id };
+			}
+			if (merged.Count == 0) return results;
+			// 固定遍历顺序，保证自检中给定 nextUnit 序列时结果可复现。
+			List<ZombieSpellPoolEntry> pool = merged.Values.OrderBy(x => x.SpellId, StringComparer.OrdinalIgnoreCase).ToList();
+			Func<double> rand = nextUnit ?? DefaultNextUnit;
+			HashSet<string> used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+			int spent = 0;
+			int capStart = Math.Max(0, remainingCapacity);
+			bool fusionFilter = rule.AvoidFusionDrawConflicts ?? true;
+			SpellFusionRecipe[] fusionRecipes = fusionFilter ? SpellFusion.GetRecipes() : null;
+
+			for (int i = 0; i < maxDraws; i++)
+			{
+				double p = probs[i];
+				if (double.IsNaN(p) || double.IsInfinity(p) || p <= 0d) break;
+				if (p < 1d)
+				{
+					double u = rand();
+					if (u >= p) break; // 本次未中 -> 链式终止，后面不再抽
+				}
+
+				int capLeft = useBudget ? (capStart - spent) : int.MaxValue;
+				float drawMul = useBudget ? GetCostMultiplier(rule, i) : 1f;
+				List<ZombieSpellPoolEntry> candidates = new List<ZombieSpellPoolEntry>();
+				foreach (ZombieSpellPoolEntry e in pool)
+				{
+					if (used.Contains(e.SpellId)) continue;
+					SpellDefinition def = MagicSpellCatalog.Get(e.SpellId);
+					if (useBudget && ComputeSpellCost(basePoints, def.Power, drawMul) > capLeft) continue;
+					if (GetEffectiveWeight(e) <= 0d) continue; // 法术表权重或法术默认权重为 0：本轮不参与权重随机
+					if (fusionFilter && IsFusionDrawBlocked(def, results, fusionRecipes)) continue; // 合成冲突过滤
+					candidates.Add(e);
+				}
+				if (candidates.Count == 0) break; // 所有法术都不满足/已抽完/权重全 0 -> 保留当前配置
+
+				double totalWeight = 0d;
+				foreach (ZombieSpellPoolEntry c in candidates) totalWeight += GetEffectiveWeight(c);
+				ZombieSpellPoolEntry chosen = candidates[candidates.Count - 1];
+				if (totalWeight > 0d)
+				{
+					double r = rand() * totalWeight;
+					foreach (ZombieSpellPoolEntry c in candidates)
+					{
+						r -= GetEffectiveWeight(c);
+						if (r < 0d) { chosen = c; break; }
+					}
+				}
+
+				SpellDefinition picked = MagicSpellCatalog.Get(chosen.SpellId);
+				results.Add(picked);
+				used.Add(picked.Id);
+				if (useBudget) spent += ComputeSpellCost(basePoints, picked.Power, drawMul);
+			}
+			totalSpent = useBudget ? spent : 0;
+			return results;
+		}
+
+		/// <summary>
+		/// 判断候选法术是否因合成冲突而不应在本次抽取中直接抽出（drawnSoFar 为同一只怪本次抽取链已抽到的法术）：
+		/// 规则1：某配方的产物 ResultSpellId 已在 drawnSoFar 中，且 candidate 是该配方的材料之一 -> 跳过；
+		/// 规则2：candidate 是某配方的产物，且该配方全部材料（多重集）已包含在 drawnSoFar 中 -> 不直接抽该产物。
+		/// </summary>
+		public static bool IsFusionDrawBlocked(SpellDefinition candidate, IList<SpellDefinition> drawnSoFar, SpellFusionRecipe[] recipes = null)
+		{
+			if (candidate == null || string.IsNullOrEmpty(candidate.Id)) return false;
+			SpellFusionRecipe[] list = recipes ?? SpellFusion.GetRecipes();
+			if (list == null || list.Length == 0) return false;
+			List<SpellDefinition> drawn = drawnSoFar != null ? drawnSoFar.Where(d => d != null && !string.IsNullOrEmpty(d.Id)).ToList() : new List<SpellDefinition>();
+
+			for (int i = 0; i < list.Length; i++)
+			{
+				SpellFusionRecipe r = list[i];
+				if (r == null || string.IsNullOrEmpty(r.ResultSpellId) || r.Materials == null || r.Materials.Count == 0) continue;
+				// 规则1：产物已抽中，且候选是该产物的材料
+				if (r.Materials.Any(m => SameSpellIdForFilter(m, candidate.Id)) && drawn.Any(d => SameSpellIdForFilter(r.ResultSpellId, d.Id)))
+					return true;
+				// 规则2：候选本身是产物，且配方材料已全部在本次已抽法术中
+				if (SameSpellIdForFilter(r.ResultSpellId, candidate.Id))
+				{
+					bool materialsReady = r.Materials
+						.GroupBy(m => m, StringComparer.OrdinalIgnoreCase)
+						.All(g => drawn.Count(d => SameSpellIdForFilter(g.Key, d.Id)) >= g.Count());
+					if (materialsReady) return true;
+				}
+			}
+			return false;
+		}
+
+		private static bool SameSpellIdForFilter(string recipeSpellId, string defId)
+		{
+			if (string.IsNullOrEmpty(recipeSpellId) || string.IsNullOrEmpty(defId)) return false;
+			if (string.Equals(recipeSpellId, defId, StringComparison.OrdinalIgnoreCase)) return true;
+			SpellDefinition rd = MagicSpellCatalog.Get(recipeSpellId.Trim());
+			return rd != null && string.Equals(rd.Id, defId, StringComparison.OrdinalIgnoreCase);
+		}
+
+		/// <summary>计算法术表某条目的有效抽取权重：法术默认权重 SpellDefinition.Weight × 条目 Weight；任一小于等于 0 或非法则返回 0。</summary>
+		public static double GetEffectiveWeight(ZombieSpellPoolEntry entry)
+		{
+			if (entry == null || entry.Weight <= 0f || float.IsNaN(entry.Weight) || float.IsInfinity(entry.Weight)) return 0d;
+			SpellDefinition def = MagicSpellCatalog.Get(entry.SpellId);
+			if (def == null) return 0d;
+			float sw = def.Weight;
+			if (sw <= 0f || float.IsNaN(sw) || float.IsInfinity(sw)) return 0d;
+			return (double)sw * (double)entry.Weight;
+		}
+
+		private static double DefaultNextUnit() { lock (sRandom) return sRandom.NextDouble(); }
+
+		// ================= 运行时挂钩 elite_waves =================
+		private static void EnsureHookRegistered()
+		{
+			if (sHookHandle != null) return;
+			try
+			{
+				Type hooksType = null;
+				foreach (Assembly asm in AppDomain.CurrentDomain.GetAssemblies())
+				{
+					try { hooksType = asm.GetType("EliteWaves.EliteWavesPostSpawnHooks", false); } catch { }
+					if (hooksType != null) break;
+				}
+				if (hooksType == null) return;
+				MethodInfo reg = hooksType.GetMethod("Register", BindingFlags.Public | BindingFlags.Static);
+				if (reg == null) return;
+				if (sHookCallback == null) sHookCallback = OnEliteWavesPostSpawn;
+				object handle = reg.Invoke(null, new object[] { sHookCallback });
+				sHookHandle = handle as IDisposable;
+				if (sHookHandle != null) SpellLogger.Info("ZombieSpellRollModule attached to elite_waves PostSpawnHooks.");
+			}
+			catch (Exception ex) { SpellLogger.Warn("ZombieSpellRollModule EnsureHookRegistered failed: " + ex.Message); }
+		}
+
+		private static void BindContextProperties(object ctxObj)
+		{
+			if (sContextType == ctxObj.GetType()) return;
+			Type t = ctxObj.GetType();
+			sPropBoard = t.GetProperty("Board"); sPropZombie = t.GetProperty("Zombie");
+			sPropWave = t.GetProperty("Wave"); sPropSystemKind = t.GetProperty("SystemKind");
+			sPropConverted = t.GetProperty("ConvertedToElite"); sPropBaseType = t.GetProperty("BaseZombieType");
+			sPropFinalArchetype = t.GetProperty("FinalArchetypeId"); sPropRemaining = t.GetProperty("RemainingBudget");
+			sContextType = t;
+		}
+
+		public static int OnEliteWavesPostSpawn(object ctxObj)
+		{
+			if (ctxObj == null) return 0;
+			try
+			{
+				BindContextProperties(ctxObj);
+				object board = sPropBoard != null ? sPropBoard.GetValue(ctxObj, null) : null;
+				object zombie = sPropZombie != null ? sPropZombie.GetValue(ctxObj, null) : null;
+				if (board == null || zombie == null) return 0;
+				int wave = sPropWave != null ? Convert.ToInt32(sPropWave.GetValue(ctxObj, null)) : -1;
+				int systemKind = sPropSystemKind != null ? Convert.ToInt32(sPropSystemKind.GetValue(ctxObj, null)) : 2;
+				int baseType = sPropBaseType != null ? Convert.ToInt32(sPropBaseType.GetValue(ctxObj, null)) : 0;
+				int finalArch = sPropFinalArchetype != null ? Convert.ToInt32(sPropFinalArchetype.GetValue(ctxObj, null)) : 0;
+				int remaining = sPropRemaining != null ? Convert.ToInt32(sPropRemaining.GetValue(ctxObj, null)) : 0;
+
+				int zombieArch = 0;
+				try { zombieArch = ModContentRegistry.GetArchetypeIdOfZombie(zombie); } catch { }
+				if (zombieArch <= 0) zombieArch = finalArch;
+				int currentArch = zombieArch > 0 ? zombieArch : finalArch;
+
+				ZombieSpellRollRule rule = ResolveEffectiveRule(board, baseType, currentArch, finalArch);
+				bool useBudget = systemKind == 1;
+				if (rule == null || rule.Enabled == false || rule.Spells == null || rule.Spells.Count == 0) return 0;
+
+				int basePoints = ResolveBasePoints(board, wave, baseType, currentArch, finalArch);
+				int totalSpent;
+				List<SpellDefinition> rolled = RollSpells(rule, basePoints, Math.Max(0, remaining), useBudget, DefaultNextUnit, out totalSpent);
+				if (rolled.Count > 0) AttachSpellsToZombie(board, zombie, rolled, rule.CastIntervalTicks ?? 180);
+
+				return useBudget ? totalSpent : 0; // 系统2不考虑精英点数、不扣预算
+			}
+			catch (Exception ex)
+			{
+				SpellLogger.Warn("ZombieSpellRollModule OnEliteWavesPostSpawn exception isolated: " + ex.Message);
+				return 0;
+			}
+		}
+
+		private static int ResolveBasePoints(object board, int wave, int baseType, int currentArch, int finalArch)
+		{
+			try
+			{
+				if (currentArch > 0)
+				{
+					int zp = ModContentRegistry.GetZombiePoints(currentArch, board, wave);
+					if (zp > 0) return zp;
+					int ep = ModContentRegistry.GetElitePoints(currentArch, board, wave);
+					if (ep > 0) return ep;
+				}
+				int vp = ModContentRegistry.GetVanillaZombiePoints((ZombieType)baseType, board, wave);
+				return Math.Max(0, vp);
+			}
+			catch { return 1; }
+		}
+
+		public static void AttachSpellsToZombie(object board, object zombie, List<SpellDefinition> spells, int intervalTicks = 180)
+		{
+			if (board == null || zombie == null || spells == null || spells.Count == 0) return;
+			BoardCastBook book = sBoards.GetValue(board, _ => new BoardCastBook());
+			lock (book.Gate)
+			{
+				ZombieCastState st;
+				if (!book.States.TryGetValue(zombie, out st))
+				{
+					st = new ZombieCastState { ZombieRef = new WeakReference(zombie), Slots = new List<CastSlot>() };
+					book.States[zombie] = st;
+				}
+				int now = SpellSystem.GetCurrentTick(board);
+				int offset = st.Slots.Count * 25;
+				foreach (SpellDefinition def in spells)
+				{
+					if (def == null) continue;
+					if (st.Slots.Any(s => s.Spell != null && string.Equals(s.Spell.Id, def.Id, StringComparison.OrdinalIgnoreCase))) continue;
+					st.Slots.Add(new CastSlot { Spell = def, IntervalTicks = Math.Max(30, intervalTicks), NextTick = now + 60 + offset });
+					offset += 25;
+				}
+			}
+		}
+
+		/// <summary>
+		/// 查询一只僵尸当前持有的法术（含抽取模块挂载的法术槽位，以及通过 SpellBindings 绑定到该僵尸身上的有效法术；按 Spell.Id 去重，保持先槽位后绑定的顺序）。
+		/// 对已死亡但尚未被 Tick 清理的僵尸仍可读取槽位快照，供死亡事件结算使用。
+		/// </summary>
+		public static List<SpellDefinition> GetHeldSpells(object board, object zombie)
+		{
+			List<SpellDefinition> result = new List<SpellDefinition>();
+			if (board == null || zombie == null) return result;
+			BoardCastBook book = sBoards.GetValue(board, _ => new BoardCastBook());
+			lock (book.Gate)
+			{
+				ZombieCastState st;
+				if (book.States.TryGetValue(zombie, out st) && st != null)
+				{
+					foreach (CastSlot slot in st.Slots)
+						if (slot != null && slot.Spell != null && !result.Any(x => string.Equals(x.Id, slot.Spell.Id, StringComparison.OrdinalIgnoreCase)))
+							result.Add(slot.Spell);
+				}
+			}
+			try
+			{
+				SpellBindingInfo[] bound = SpellBindings.GetAll(board);
+				for (int i = 0; i < bound.Length; i++)
+				{
+					SpellBindingInfo bi = bound[i];
+					if (bi == null || !bi.Active || bi.Spell == null || bi.Bound.Kind != SpellEntityKind.Zombie || bi.Bound.Zombie.Zombie == null) continue;
+					if (!ReferenceEquals(bi.Bound.Zombie.Zombie, zombie)) continue;
+					if (!result.Any(x => string.Equals(x.Id, bi.Spell.Id, StringComparison.OrdinalIgnoreCase))) result.Add(bi.Spell);
+				}
+			}
+			catch (Exception ex) { SpellLogger.Warn("GetHeldSpells binding query exception isolated: " + ex.Message); }
+			return result;
+		}
+
+		/// <summary>移除指定僵尸由抽取模块挂载的全部法术（不影响 SpellBindings 绑定）；僵尸无记录时无副作用。</summary>
+		public static bool ClearSpellsForZombie(object board, object zombie)
+		{
+			if (board == null || zombie == null) return false;
+			BoardCastBook book = sBoards.GetValue(board, _ => new BoardCastBook());
+			lock (book.Gate) return book.States.Remove(zombie);
+		}
+
+		public static void ClearBoard(object board)
+		{
+			if (board == null) return;
+			sBoards.Remove(board);
+		}
+
+		/// <summary>由 MagicGameplay.OnUpdateFrame 调用：清理失效僵尸并驱动抽中法术的定时自动释放。</summary>
+		public static void Tick(object board)
+		{
+			if (board == null) return;
+			Initialize();
+			BoardCastBook book = sBoards.GetValue(board, _ => new BoardCastBook());
+			List<KeyValuePair<object, ZombieCastState>> snap;
+			lock (book.Gate) snap = book.States.ToList();
+			if (snap.Count == 0) return;
+
+			int now = SpellSystem.GetCurrentTick(board);
+			List<object> dead = null;
+			foreach (KeyValuePair<object, ZombieCastState> kv in snap)
+			{
+				object zombie = kv.Value.ZombieRef != null ? kv.Value.ZombieRef.Target : null;
+				SpellTarget target = zombie != null ? SpellBindings.FindRawTarget(board, SpellEntityKind.Zombie, zombie) : default(SpellTarget);
+				if (zombie == null || !target.IsValid)
+				{
+					if (dead == null) dead = new List<object>();
+					dead.Add(kv.Key);
+					continue;
+				}
+				foreach (CastSlot slot in kv.Value.Slots)
+				{
+					if (slot.Spell == null || now < slot.NextTick) continue;
+					slot.NextTick = now + Math.Max(30, slot.IntervalTicks);
+					TryCastFromZombie(board, target, slot.Spell);
+				}
+			}
+			if (dead != null)
+			{
+				lock (book.Gate) foreach (object z in dead) book.States.Remove(z);
+			}
+		}
+
+		private static void TryCastFromZombie(object board, SpellTarget target, SpellDefinition def)
+		{
+			try
+			{
+				if (!target.IsValid) return;
+				SpellAimPoint aim = new SpellAimPoint { Valid = true, Row = target.Row, Col = target.Col, X = target.X, Y = target.Y };
+				EntityCaster caster = new EntityCaster { Target = target, ExplicitFaction = SpellFaction.Zombie };
+				SpellSystem.TryCast(board, def, caster, aim, null, out SpellCast cast);
+			}
+			catch (Exception ex) { SpellLogger.Warn("ZombieSpellRollModule cast exception isolated: " + ex.Message); }
+		}
+	}
+}

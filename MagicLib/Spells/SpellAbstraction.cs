@@ -40,8 +40,7 @@ namespace MagicEdition.Spells
 		public SpellAimPoint Aim;
 		public int CurrentTick, StartedTick, AgeTicks, RemainingTicks, TriggerCount;
 		public float X, Y;
-		public int Level { get { return this.Cast != null ? this.Cast.Level : 1; } }
-		public SexyColor Accent = new SexyColor(190, 160, 255);
+				public SexyColor Accent = new SexyColor(190, 160, 255);
 		public bool IsActive, IsAfterglow, IsCharging, IsDelayed, IsProjectile;
 		/// <summary>0..1 释放进度：吟唱按 CastTime；持续/延迟按持续时间推进；余辉为 1。</summary>
 		public float Progress
@@ -104,8 +103,7 @@ namespace MagicEdition.Spells
 		public List<SpellTarget> Targets { get { return this.Cast != null ? this.Cast.Targets : new List<SpellTarget>(); } }
 		public List<SpellCaster> Casters { get { return this.Cast != null ? this.Cast.Casters : new List<SpellCaster>(); } }
 		public int CurrentTick { get { return SpellSystem.GetCurrentTick(this.BoardObject); } }
-		public int Level { get { return this.Cast != null ? this.Cast.Level : 1; } }
-		/// <summary>true 表示费用已在本副作用中支付（或已确认免费/被拦截器豁免）。</summary>
+				/// <summary>true 表示费用已在本副作用中支付（或已确认免费/被拦截器豁免）。</summary>
 		public bool CostPaid;
 		public bool Failed;
 		public string FailureReason = string.Empty;

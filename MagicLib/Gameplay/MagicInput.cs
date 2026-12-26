@@ -134,7 +134,7 @@ namespace MagicEdition.Gameplay
 			if (def == null || board == null || !board.IsValid) return "当前不在对局中";
 			List<SpellCost> parts = Flatten(def.Cost);
 			if (parts.Count == 0) return string.Empty;
-			SpellCast probe = new SpellCast { Definition = def, BoardObject = board.BoardObject, Level = 1 };
+			SpellCast probe = new SpellCast { Definition = def, BoardObject = board.BoardObject };
 			long sunCost = 0;
 			foreach (SpellCost c in parts)
 			{
@@ -332,8 +332,7 @@ namespace MagicEdition.Gameplay
 			if (def.Targeting != SpellTargetingMode.None && def.Targeting != SpellTargetingMode.Point && def.Targeting != SpellTargetingMode.PointAndEntity) caster = PickPlayerCaster(board, def, aim);
 			// 无目标/纯位置法术没有可用植物释放者时也允许环境施法（但血魔法由 BlockReason 拦截）。
 			if (caster is NullCaster && (def.Targeting == SpellTargetingMode.None || def.Targeting == SpellTargetingMode.Point)) caster = new NullCaster();
-			int level = 1; // 已取消奥术参悟/升阶货币；法术按各自解锁条件解锁，统一以基础等级施放。
-			bool ok = SpellSystem.Cast(board.BoardObject, def, caster, aim, null, level);
+			bool ok = SpellSystem.Cast(board.BoardObject, def, caster, aim, null);
 			if (!ok)
 			{
 				string msg = "施法未生效（可能无目标、消耗不足或处于冷却）";

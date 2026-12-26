@@ -102,7 +102,7 @@ namespace MagicEdition.Spells
 				SpellAimPoint aim = default(SpellAimPoint);
 				if (target.IsValid) aim = new SpellAimPoint { Valid = true, Row = Math.Max(0, target.Row), Col = Math.Max(0, target.Col), X = target.X, Y = target.Y };
 				SpellDefinition def = new SpellDefinition { Id = "magic_edition:json_behavior", Name = "JSON行为脚本", School = SpellSchoolKind.Arcane, SchoolId = "arcane", Lifecycle = new SpellLifecycle { Mode = SpellLifecycleMode.Instant, Binding = target.IsValid ? SpellBinding.Target : SpellBinding.Location } };
-				SpellCast cast = new SpellCast { Definition = def, BoardObject = boardObject, Aim = aim, Level = 1, Binding = target.IsValid ? SpellBinding.Target : SpellBinding.Location };
+				SpellCast cast = new SpellCast { Definition = def, BoardObject = boardObject, Aim = aim, Binding = target.IsValid ? SpellBinding.Target : SpellBinding.Location };
 				if (target.IsValid) cast.Targets.Add(target);
 				SpellContext ctx = new SpellContext { Board = board, Cast = cast };
 				graph.ToEffect().Apply(ctx);

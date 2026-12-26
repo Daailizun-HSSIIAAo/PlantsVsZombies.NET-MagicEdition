@@ -355,10 +355,26 @@ namespace MagicEdition.Gameplay
 			IEnumerable<SpellDefinition> q = MagicSpellCatalog.All().Where(d => d != null && !d.HiddenFromBook);
 			// 释放界面取消按学院分类：同一页面直接列出本关全部可用法术（关卡规则优先，否则玩家带入配置）。
 			if (sMode == MagicBookMode.Release) q = q.Where(d => MagicLevelLoadout.IsAvailable(ruleBoard, d));
-			else q = q.Where(d => string.Equals(SpellSchoolRegistry.NormalizeId(d.SchoolId), SpellSchoolRegistry.NormalizeId(schoolId), StringComparison.OrdinalIgnoreCase));
+			else
+			{
+				if (sMode == MagicBookMode.Select) q = q.Where(d => !d.FusionOnly); // 选卡候选池排除仅能通过合成获得的产物
+				q = q.Where(d => string.Equals(SpellSchoolRegistry.NormalizeId(d.SchoolId), SpellSchoolRegistry.NormalizeId(schoolId), StringComparison.OrdinalIgnoreCase));
+			}
 			return SortSpells(q.Where(d => FilterMatches(d))).ToArray();
 		}
-		private static SpellDefinition[] GetReleaseItems() { object ruleBoard = CurrentBoardRaw; return SortSpells(MagicSpellCatalog.All().Where(d => d != null && !d.HiddenFromBook && MagicLevelLoadout.IsAvailable(ruleBoard, d) && FilterMatches(d))).ToArray(); }
+		/// <summary>释放模式列表：按运行时可用法术 Id 顺序映射（保留重复项，使占多个槽位的合成产物按槽位数重复绘制卡片）。</summary>
+		private static SpellDefinition[] GetReleaseItems()
+		{
+			object ruleBoard = CurrentBoardRaw;
+			string[] ids = MagicLevelLoadout.GetAvailableSpellIds(ruleBoard);
+			List<SpellDefinition> list = new List<SpellDefinition>(ids.Length);
+			for (int i = 0; i < ids.Length; i++)
+			{
+				SpellDefinition d = MagicSpellCatalog.Get(ids[i]);
+				if (d != null && !d.HiddenFromBook && FilterMatches(d)) list.Add(d);
+			}
+			return list.ToArray();
+		}
 		private static SpellDefinition[] GetCurrentItems() { return sMode == MagicBookMode.Release ? GetReleaseItems() : GetSchoolItems(sSelectedSchoolId); }
 		/// <summary>排序：解锁在前/后 →（专属排序开启时）专属优先 → 字母正/倒序 → Id 稳定兜底。</summary>
 		private static List<SpellDefinition> SortSpells(IEnumerable<SpellDefinition> source)
@@ -414,7 +430,7 @@ namespace MagicEdition.Gameplay
 		}
 		private static int MaxSpellScroll()
 		{
-			SpellDefinition[] items = GetSchoolItems(sSelectedSchoolId);
+			SpellDefinition[] items = GetCurrentItems();
 			int cols, btnW, btnH, gapX, gapY, gridX, top; GetSpellGridMetrics(out cols, out btnW, out btnH, out gapX, out gapY, out gridX, out top);
 			return Math.Max(0, SpellContentHeight(items.Length, cols, btnH, gapY) - GridViewportH);
 		}
@@ -948,6 +964,7 @@ namespace MagicEdition.Gameplay
 			if (sMode == MagicBookMode.Release) DrawReleaseGrid(ox, oy);
 			else DrawSplitBrowse(ox, oy, draw);
 			DrawFilterSortBar(ox, oy);
+			if (sMode == MagicBookMode.Select) DrawLoadoutOrderBar(ox, oy);
 
 			if (!string.IsNullOrEmpty(sMessage) && Environment.TickCount <= sMessageUntil)
 			{
@@ -1043,6 +1060,35 @@ namespace MagicEdition.Gameplay
 		// ================= 法术网格（连续纵向滚动，无翻页） =================
 		internal static ModUIRect GetFilterButtonRect(int ox, int oy) { return new ModUIRect(ox + 24, oy + ContentTop + GridViewportH + 6, 96, 26); }
 		internal static ModUIRect GetSortButtonRect(int ox, int oy) { return new ModUIRect(ox + 130, oy + ContentTop + GridViewportH + 6, 84, 26); }
+		/// <summary>选卡页「已选槽位顺序条」单个槽位矩形（位于底部 专属/排序 按钮右侧空隙，不遮挡法术网格与详情区）。</summary>
+		internal static ModUIRect GetLoadoutSlotRect(int ox, int oy, int index) { return new ModUIRect(ox + 222 + index * 34, oy + ContentTop + GridViewportH + 6, 32, 26); }
+		/// <summary>绘制类原版选卡槽顺序条：1..MaxBattleSpells 槽按 BattleLoadout 顺序展示，点击某槽直接取消该位置法术（玩家可取消重选以调整相邻顺序）。</summary>
+		private static void DrawLoadoutOrderBar(int ox, int oy)
+		{
+			List<string> loadout = MagicProfileStore.Current.BattleLoadout;
+			int count = Math.Min(MagicProfileStore.MaxBattleSpells, loadout != null ? loadout.Count : 0);
+			for (int i = 0; i < MagicProfileStore.MaxBattleSpells; i++)
+			{
+				ModUIRect r = GetLoadoutSlotRect(ox, oy, i);
+				bool filled = i < count;
+				SpellDefinition def = filled ? MagicSpellCatalog.Get(loadout[i]) : null;
+				bool hover = HitRect(r, sHoverX, sHoverY, 0);
+				ModUIPaint.RoundedRect(r, 5, filled ? (hover ? C(96, 62, 42, 248) : C(64, 44, 36, 236)) : C(32, 24, 28, 180));
+				ModUIPaint.RoundedOutline(r, 5, hover && filled ? Gold : (filled ? C(196, 156, 96, 230) : C(120, 102, 92, 150)), filled ? 1 : 1);
+				if (def != null)
+				{
+					SpellSchool sc = SpellSchoolRegistry.Get(def.SchoolId);
+					SexyColor accent = sc != null ? sc.Accent : Gold;
+					ModUIPaint.Circle(r.X + 8, r.Y + r.Height / 2, 5, new SexyColor(accent.mRed, accent.mGreen, accent.mBlue, 220));
+					string nm = string.IsNullOrEmpty(def.Name) ? def.Id : def.Name;
+					string shortName = nm.Substring(0, Math.Min(1, nm.Length));
+					ModDrawApi.DrawText(shortName, r.X + 23, r.Y + 4, hover ? Gold : ClayInk, DrawStringJustification.DS_ALIGN_CENTER, 0.85f);
+					ModDrawApi.DrawText((i + 1).ToString(), r.X + 8, r.Y - 1, C(24, 20, 18), DrawStringJustification.DS_ALIGN_CENTER, 0.62f);
+				}
+				else
+					ModDrawApi.DrawText((i + 1).ToString(), r.X + r.Width / 2, r.Y + 5, C(150, 130, 115), DrawStringJustification.DS_ALIGN_CENTER, 0.8f);
+			}
+		}
 		private static int ActiveFilterCount() { int n = 0; for (int i = 0; i < FilterBits.Length; i++) if ((sFilterMask & FilterBits[i]) != 0) n++; return n; }
 		/// <summary>左下角只保留「专属」与「排序」两个入口；具体选项由锚定弹出列表承载，不再平铺与法术网格重叠。</summary>
 		private static void DrawFilterSortBar(int ox, int oy)
@@ -1187,7 +1233,10 @@ namespace MagicEdition.Gameplay
 				int bx = r.Right - 18, by = r.Y + 17;
 				ModUIPaint.Circle(bx, by, 11, C(40, 110, 66, 250));
 				ModUIPaint.Circle(bx, by, 9, Good);
-				ModDrawApi.DrawText("✓", bx, by - 8, C(22, 66, 40), DrawStringJustification.DS_ALIGN_CENTER);
+				List<string> lo = MagicProfileStore.Current.BattleLoadout;
+				int orderIdx = lo != null ? lo.FindIndex(id => string.Equals(id, def.Id, StringComparison.OrdinalIgnoreCase)) : -1;
+				string badge = orderIdx >= 0 ? (orderIdx + 1).ToString() : "✓";
+				ModDrawApi.DrawText(badge, bx, by - 8, C(22, 66, 40), DrawStringJustification.DS_ALIGN_CENTER);
 			}
 		}
 
@@ -1273,8 +1322,11 @@ namespace MagicEdition.Gameplay
 			string unlockDesc = !playerUsable ? "游戏内遇到并使用后自动解锁" : (def.UnlockCondition != null ? def.UnlockCondition.Description : "初始已解锁");
 			AppendDetailLines(lines, (playerUsable ? "解锁条件：" : "解锁方式：") + unlockDesc, textWidth, playerUsable ? PaperGreen : PaperMuted);
 			AppendDetailLines(lines, "当前进度：" + profile.UnlockProgress(def), textWidth, PaperBlue);
+			if (def.FusionOnly)
+				AppendDetailLines(lines, "合成产物：只能通过法术合成获得，不能直接选入。相邻材料进游戏后自动合成并占据材料槽位。", textWidth, PaperBlue);
 			if (sMode == MagicBookMode.Select)
 			{
+				AppendDetailLines(lines, "相邻提示：让可合成的法术在下方槽位顺序条中紧贴在一起，进关卡后自动合成。", textWidth, PaperMuted);
 				bool inL = MagicProfileStore.Current.IsInLoadout(def);
 				lines.Add(new DetailLine { Text = "", Color = PaperInk });
 				AppendDetailLines(lines, inL ? "✓ 已带入本关战斗法术" : "未带入本关 · 点击左侧法术切换", textWidth, inL ? PaperGreen : PaperMuted);
@@ -1500,6 +1552,25 @@ namespace MagicEdition.Gameplay
 			// 左下角「专属」「排序」弹出列表入口（不占据屏幕、不遮挡法术网格）。
 			if (HitRect(GetFilterButtonRect(ox, oy), e.X, e.Y, 2)) { OpenExclusivePopup(ox, oy); return; }
 			if (HitRect(GetSortButtonRect(ox, oy), e.X, e.Y, 2)) { OpenSortPopup(ox, oy); return; }
+			// 选卡页底部「已选槽位顺序条」：点击已占用的槽位取消该位置法术（调整顺序请自行取消后按目标顺序重新点选）。
+			if (sMode == MagicBookMode.Select)
+			{
+				for (int i = 0; i < MagicProfileStore.MaxBattleSpells; i++)
+				{
+					if (!HitRect(GetLoadoutSlotRect(ox, oy, i), e.X, e.Y, 0)) continue;
+					List<string> lo = MagicProfileStore.Current.BattleLoadout;
+					if (lo != null && i < lo.Count)
+					{
+						string removedId = lo[i];
+						lo.RemoveAt(i);
+						MagicProfileStore.Save();
+						SpellDefinition rd = MagicSpellCatalog.Get(removedId);
+						Notify("已移出槽位 " + (i + 1) + (rd != null ? "：" + rd.Name : string.Empty));
+						InvalidateBook();
+					}
+					return;
+				}
+			}
 			// 派系卡槽（仅浏览/选择模式；释放模式统一一页）
 			ModUIRect vp = GetSchoolViewport(ox, oy);
 			if (sMode != MagicBookMode.Release && HitRect(vp, e.X, e.Y, 0))

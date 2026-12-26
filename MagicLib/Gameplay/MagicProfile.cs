@@ -20,6 +20,8 @@ namespace MagicEdition.Gameplay
 		public int TotalCasts;
 		/// <summary>非玩家可用的法术：在游戏内遇到并被使用后自动解锁的 Id 集合（不可通过配置解锁条件）。</summary>
 		public List<string> EncounteredSpells = new List<string>();
+		/// <summary>通过合成等特殊机制直接授予解锁的法术 Id 集合（无论是否 StartsUnlocked 都视为已解锁；对浏览页可见但仍受 FusionOnly 直选限制）。</summary>
+		public List<string> GrantedSpells = new List<string>();
 
 		public MagicUnlockContext UnlockContext
 		{
@@ -31,6 +33,8 @@ namespace MagicEdition.Gameplay
 		public bool IsUnlocked(SpellDefinition def)
 		{
 			if (def == null) return false;
+			if (this.GrantedSpells != null && this.GrantedSpells.Contains(def.Id, StringComparer.OrdinalIgnoreCase)) return true;
+			if (def.FusionOnly) return false;
 			if (!def.IsUsableBy(SpellUsageFlags.Player)) return this.EncounteredSpells != null && this.EncounteredSpells.Contains(def.Id, StringComparer.OrdinalIgnoreCase);
 			if (def.UnlockCondition == null) return def.StartsUnlocked || def.HiddenFromBook;
 			return def.UnlockCondition.IsMet(this.UnlockContext);
@@ -38,6 +42,7 @@ namespace MagicEdition.Gameplay
 		public string UnlockProgress(SpellDefinition def)
 		{
 			if (def == null) return string.Empty;
+			if (this.GrantedSpells != null && this.GrantedSpells.Contains(def.Id, StringComparer.OrdinalIgnoreCase)) return "已通过合成解锁";
 			if (!def.IsUsableBy(SpellUsageFlags.Player)) return this.IsUnlocked(def) ? "已在游戏内遇到并使用，自动解锁" : "尚未在游戏内遇到";
 			if (def.UnlockCondition == null) return def.StartsUnlocked ? "已解锁" : "未解锁";
 			return def.UnlockCondition.ProgressText(this.UnlockContext);
@@ -119,13 +124,13 @@ namespace MagicEdition.Gameplay
 			foreach (string id in PreferredDefault)
 			{
 				SpellDefinition d = MagicSpellCatalog.Get(id);
-				if (d == null || d.HiddenFromBook || !d.IsUsableBy(SpellUsageFlags.Player) || !p.IsUnlocked(d) || p.BattleLoadout.Count >= MaxBattleSpells) continue;
+				if (d == null || d.HiddenFromBook || d.FusionOnly || !d.IsUsableBy(SpellUsageFlags.Player) || !p.IsUnlocked(d) || p.BattleLoadout.Count >= MaxBattleSpells) continue;
 				p.BattleLoadout.Add(d.Id);
 			}
 			if (p.BattleLoadout.Count < MaxBattleSpells)
 				foreach (SpellDefinition d in MagicSpellCatalog.All())
 				{
-					if (d.HiddenFromBook || !d.IsUsableBy(SpellUsageFlags.Player) || !p.IsUnlocked(d) || p.BattleLoadout.Count >= MaxBattleSpells) continue;
+					if (d.HiddenFromBook || d.FusionOnly || !d.IsUsableBy(SpellUsageFlags.Player) || !p.IsUnlocked(d) || p.BattleLoadout.Count >= MaxBattleSpells) continue;
 					if (!p.BattleLoadout.Contains(d.Id, StringComparer.OrdinalIgnoreCase)) p.BattleLoadout.Add(d.Id);
 				}
 		}
@@ -137,6 +142,18 @@ namespace MagicEdition.Gameplay
 			if (p.ZombiesKilled < 0) p.ZombiesKilled = 0;
 			if (p.Wins < 0) p.Wins = 0;
 			if (p.TotalCasts < 0) p.TotalCasts = 0;
+			if (p.GrantedSpells == null) p.GrantedSpells = new List<string>();
+			else
+			{
+				List<string> g = new List<string>();
+				foreach (string id in p.GrantedSpells)
+				{
+					SpellDefinition gd = MagicSpellCatalog.Get(id);
+					if (gd == null || g.Contains(gd.Id, StringComparer.OrdinalIgnoreCase)) continue;
+					g.Add(gd.Id);
+				}
+				p.GrantedSpells = g;
+			}
 			if (p.EncounteredSpells == null) p.EncounteredSpells = new List<string>();
 			else
 			{
@@ -155,7 +172,7 @@ namespace MagicEdition.Gameplay
 			foreach (string id in p.BattleLoadout)
 			{
 				SpellDefinition d = MagicSpellCatalog.Get(id);
-				if (d == null || d.HiddenFromBook || !d.IsUsableBy(SpellUsageFlags.Player) || !p.IsUnlocked(d) || clean.Contains(d.Id, StringComparer.OrdinalIgnoreCase)) continue;
+				if (d == null || d.HiddenFromBook || d.FusionOnly || !d.IsUsableBy(SpellUsageFlags.Player) || !p.IsUnlocked(d) || clean.Contains(d.Id, StringComparer.OrdinalIgnoreCase)) continue;
 				if (clean.Count >= MaxBattleSpells) break;
 				clean.Add(d.Id);
 			}
@@ -198,12 +215,32 @@ namespace MagicEdition.Gameplay
 		{
 			theReason = string.Empty;
 			if (def == null || def.HiddenFromBook) { theReason = "该法术不能选入关卡"; return false; }
+			if (def.FusionOnly) { theReason = "该法术只能通过法术合成获得，不能直接选入"; return false; }
 			if (!def.IsUsableBy(SpellUsageFlags.Player)) { theReason = "该法术仅供" + SpellUsageText.Describe(def.UsableBy) + "使用，玩家不可选入"; return false; }
 			MagicProfile p = Current;
 			if (!p.IsUnlocked(def)) { theReason = "尚未解锁：" + p.UnlockProgress(def); return false; }
 			if (p.IsInLoadout(def)) { p.BattleLoadout.RemoveAll(id => string.Equals(id, def.Id, StringComparison.OrdinalIgnoreCase)); Save(); return true; }
 			if (p.BattleLoadout.Count >= MaxBattleSpells) { theReason = "最多只能带入 " + MaxBattleSpells + " 个法术，请先取消一个"; return false; }
 			p.BattleLoadout.Add(def.Id); Save(); return true;
+		}
+
+		/// <summary>把法术加入特殊授予解锁列表（如合成产物自动入图鉴），幂等并立即保存。</summary>
+		public static bool GrantUnlock(SpellDefinition def)
+		{
+			if (def == null || string.IsNullOrEmpty(def.Id)) return false;
+			lock (sGate)
+			{
+				MagicProfile p = Current;
+				if (p.GrantedSpells == null) p.GrantedSpells = new List<string>();
+				bool added = !p.GrantedSpells.Contains(def.Id, StringComparer.OrdinalIgnoreCase);
+				if (added) { p.GrantedSpells.Add(def.Id); Save(); }
+				return added;
+			}
+		}
+		public static bool IsGrantedUnlock(string spellId)
+		{
+			if (string.IsNullOrEmpty(spellId)) return false;
+			lock (sGate) { List<string> g = Current.GrantedSpells; return g != null && g.Contains(spellId, StringComparer.OrdinalIgnoreCase); }
 		}
 
 		public static void RecordZombieKilled()

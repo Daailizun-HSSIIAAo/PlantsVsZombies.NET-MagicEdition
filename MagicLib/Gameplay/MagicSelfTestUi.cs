@@ -30,7 +30,7 @@ namespace MagicEdition.Gameplay
 			{
 				this.SideCalls++;
 				if (!context.PayCost()) return;
-				context.Board.AddSun(10 * context.Level);
+				context.Board.AddSun(10);
 			}
 		}
 
@@ -116,7 +116,7 @@ namespace MagicEdition.Gameplay
 				object tb = MagicSelfTest.NewBoard(100);
 				SpellDefinition trDef = new SpellDefinition { Id = "magic_edition:audit_trigger", Name = "审计触发", School = SpellSchoolKind.Arcane, SchoolId = "arcane", Targeting = SpellTargetingMode.None, Lifecycle = new SpellLifecycle { Mode = SpellLifecycleMode.Triggered, TriggerEvent = "audit_fire", Binding = SpellBinding.Board }, Effect = new GraphEffect(new EffectGraph(new EffectNode[] { new AddSunNode { Amount = "7" } }), true) };
 				MagicSpellCatalog.Register(trDef);
-				SpellCast trCast; bool trOk = SpellSystem.TryCast(tb, trDef, new NullCaster(), default(SpellAimPoint), null, 1, out trCast);
+				SpellCast trCast; bool trOk = SpellSystem.TryCast(tb, trDef, new NullCaster(), default(SpellAimPoint), null, out trCast);
 				int trS0 = ModSceneQuery.Sun(tb); int trFired = SpellSystem.NotifyTrigger(tb, "audit_fire"); int trS1 = ModSceneQuery.Sun(tb);
 				MagicSpellCatalog.Unregister(trDef.Id); SpellSystem.ClearBoard(tb);
 				Check("R03 triggered arm does not execute graph; OnFire executes exactly once", trOk && trS0 == 100 && trFired == 1 && trS1 == 107);
@@ -124,7 +124,7 @@ namespace MagicEdition.Gameplay
 				object eb = MagicSelfTest.NewBoard(100); AuditProbeEffect probe = new AuditProbeEffect();
 				SpellDefinition errDef = new SpellDefinition { Id = "magic_edition:audit_error", Name = "审计异常", School = SpellSchoolKind.Arcane, SchoolId = "arcane", Targeting = SpellTargetingMode.Entity, Lifecycle = new SpellLifecycle { Mode = SpellLifecycleMode.Instant, Binding = SpellBinding.Board }, Effect = probe };
 				MagicSpellCatalog.Register(errDef);
-				SpellCast errCast; bool errOk = SpellSystem.TryCast(eb, errDef, new NullCaster(), default(SpellAimPoint), new AuditThrowingSelector(), 1, out errCast);
+				SpellCast errCast; bool errOk = SpellSystem.TryCast(eb, errDef, new NullCaster(), default(SpellAimPoint), new AuditThrowingSelector(), out errCast);
 				MagicSpellCatalog.Unregister(errDef.Id); SpellSystem.ClearBoard(eb);
 				Check("R04 TryCast exception path invokes OnInterrupt and OnRemove cleanup hooks [ok=" + errOk + " int=" + probe.Interrupts + " rem=" + probe.Removes + "]", !errOk && probe.Interrupts >= 1 && probe.Removes >= 1);
 				// ⑤ nearest_hostile 按施法者阵营取敌对；未知 target 不再静默回退僵尸。
@@ -154,38 +154,38 @@ namespace MagicEdition.Gameplay
 					SpellInterceptorStage captured = stage;
 					hooks.Add(SpellInterceptorPipeline.Register(stage, p => { if (p.Cast != null && p.Cast.Definition == ibDef) stages.Add(captured.ToString()); }, 0));
 				}
-				SpellCast ibCast; bool ibOk = SpellSystem.TryCast(ib, ibDef, new NullCaster(), new SpellAimPoint { Valid = true, Row = 1, Col = 2, X = 300, Y = 200 }, null, 1, out ibCast);
+				SpellCast ibCast; bool ibOk = SpellSystem.TryCast(ib, ibDef, new NullCaster(), new SpellAimPoint { Valid = true, Row = 1, Col = 2, X = 300, Y = 200 }, null, out ibCast);
 				foreach (IDisposable h in hooks) h.Dispose(); SpellSystem.ClearBoard(ib);
 				Check("R07 interceptor stage order is PreCast,Pay,ResolveTarget,ValidateEffect,Apply,PostCast", ibOk && stages.SequenceEqual(new[] { "PreCast", "Pay", "ResolveTarget", "ValidateEffect", "Apply", "PostCast" }));
 				// ⑧ Spell 抽象类生命周期钩子全部转发。
 				object hb = MagicSelfTest.NewBoard(100);
 				SpellDefinition hDef = new SpellDefinition { Id = "magic_edition:audit_hook", Name = "审计钩子", School = SpellSchoolKind.Arcane, SchoolId = "arcane", Targeting = SpellTargetingMode.None, Lifecycle = new SpellLifecycle { Mode = SpellLifecycleMode.Triggered, TriggerEvent = "audit_hook_fire", Repeats = 1, Binding = SpellBinding.Board } };
-				AuditHookSpell hookSpell = new AuditHookSpell(hDef); hookSpell.Register(); SpellCast hCast; bool hOk = SpellSystem.TryCast(hb, hDef, new NullCaster(), default(SpellAimPoint), null, 1, out hCast);
+				AuditHookSpell hookSpell = new AuditHookSpell(hDef); hookSpell.Register(); SpellCast hCast; bool hOk = SpellSystem.TryCast(hb, hDef, new NullCaster(), default(SpellAimPoint), null, out hCast);
 				int hTriggered = SpellSystem.NotifyTrigger(hb, "audit_hook_fire");
 				bool hookOk = hOk && hTriggered == 1 && hookSpell.ChargeStarts == 1 && hookSpell.Fires == 1 && hookSpell.Expires == 1;
 				hookSpell.Unregister(); SpellSystem.ClearBoard(hb);
 				Check("R08 abstract Spell forwards lifecycle hooks (OnChargeStart/OnFire/OnExpire)", hookOk);
-				// ⑨ 资源节点/公式/资源费用公式：Lv2 消耗 2*level=4，效果加 3*level=6。
+				// ⑨ 资源节点/公式/资源费用公式：消耗 2*2=4，效果加 3*2=6（无等级缩放）。
 				ModResourceDefinition arDef = ResourceRegistry.Register(new ModResourceDefinition { Id = "audit_mana", Name = "审计法力", MaxValue = 50, InitialValue = 10 });
 				string rid = arDef.Id; object rb = MagicSelfTest.NewBoard(100);
-				SpellDefinition resSpell = new SpellDefinition { Id = "magic_edition:audit_resource", Name = "审计资源", School = SpellSchoolKind.Arcane, SchoolId = "arcane", Targeting = SpellTargetingMode.None, MaxLevel = 2, Lifecycle = new SpellLifecycle { Mode = SpellLifecycleMode.Instant, Binding = SpellBinding.Board }, Cost = new EnergyCost(rid, 5, "2 * level"), Effect = new GraphEffect(new EffectGraph(new EffectNode[] { new AddResourceNode { ResourceId = rid, Amount = "3 * level" } })) };
-				MagicSpellCatalog.Register(resSpell); SpellCast resCast; bool resOk = SpellSystem.TryCast(rb, resSpell, new NullCaster(), default(SpellAimPoint), null, 2, out resCast);
-				int manaAfter = ResourceRegistry.Get(rb, rid); float resFormula = SpellFormula.Evaluate("resource('" + rid + "') >= 6 && resourceMax('" + rid + "') == 50 && if(level >= 2, 1, 0)", SpellFormula.ContextFor(new SpellCast { BoardObject = rb, Level = 2 }));
+				SpellDefinition resSpell = new SpellDefinition { Id = "magic_edition:audit_resource", Name = "审计资源", School = SpellSchoolKind.Arcane, SchoolId = "arcane", Targeting = SpellTargetingMode.None, Lifecycle = new SpellLifecycle { Mode = SpellLifecycleMode.Instant, Binding = SpellBinding.Board }, Cost = new EnergyCost(rid, 5, "2 * 2"), Effect = new GraphEffect(new EffectGraph(new EffectNode[] { new AddResourceNode { ResourceId = rid, Amount = "3 * 2" } })) };
+				MagicSpellCatalog.Register(resSpell); SpellCast resCast; bool resOk = SpellSystem.TryCast(rb, resSpell, new NullCaster(), default(SpellAimPoint), null, out resCast);
+				int manaAfter = ResourceRegistry.Get(rb, rid); float resFormula = SpellFormula.Evaluate("resource('" + rid + "') >= 6 && resourceMax('" + rid + "') == 50 && if(4 >= 2, 1, 0)", SpellFormula.ContextFor(new SpellCast { BoardObject = rb }));
 				bool compFormula = SpellFormula.Evaluate("if(2 < 3 && 4 >= 4 && !(1 == 2), 11, 0)", new SpellFormulaContext()) == 11f;
 				MagicSpellCatalog.Unregister(resSpell.Id); SpellSystem.ClearBoard(rb);
 				Check("R09 resource formula/cost/nodes + comparisons/logic/if supported (10-4+6=12) [ok=" + resOk + " mana=" + manaAfter + " f=" + resFormula + " cmp=" + compFormula + " rid=" + rid + "]", resOk && manaAfter == 12 && resFormula == 1f && compFormula);
 				// ⑩ 逐目标公式：按每个目标最大生命 30% 伤害；内嵌查询 target 对象。
 				object ptb = MagicSelfTest.NewBoard(100); object pz1 = MagicSelfTest.AddZombie(ptb, 500, 1, 400, 200, 7031); object pz2 = MagicSelfTest.AddZombie(ptb, 100, 1, 450, 200, 7032);
 				SpellDefinition perDef = new SpellDefinition { Id = "magic_edition:audit_pertarget", Name = "审计逐目标", School = SpellSchoolKind.Arcane, SchoolId = "arcane", Targeting = SpellTargetingMode.None, Lifecycle = new SpellLifecycle { Mode = SpellLifecycleMode.Instant, Binding = SpellBinding.Board }, Effect = new GraphEffect(new EffectGraph(new EffectNode[] { new DamageNode { Amount = "floor(target.maxHealth * 0.3)", Target = "all_zombies" } })) };
-				MagicSpellCatalog.Register(perDef); SpellCast perCast; bool perOk = SpellSystem.TryCast(ptb, perDef, new NullCaster(), default(SpellAimPoint), null, 1, out perCast);
+				MagicSpellCatalog.Register(perDef); SpellCast perCast; bool perOk = SpellSystem.TryCast(ptb, perDef, new NullCaster(), default(SpellAimPoint), null, out perCast);
 				int hp1 = (int)MagicSelfTest.Get(pz1, "mBodyHealth"), hp2 = (int)MagicSelfTest.Get(pz2, "mBodyHealth");
 				Check("R10 per-target formula uses target.maxHealth per entity (500→350, 100→70) [ok=" + perOk + " hp=" + hp1 + "/" + hp2 + "]", perOk && hp1 == 350 && hp2 == 70);
 				SpellSystem.ClearBoard(ptb);
 				// ⑪ 第三方 JSON：owner 透传、trigger.when 引擎事件、autocast 模板、coin/gridItem/zombieArchetype/vfx/reactionSettings 段。
-				string auditJson = "{\"schemaVersion\":1,\"owner\":\"audit_owner_x\",\"reactionSettings\":{\"tagLifetimeTicks\":77},\"vfx\":[{\"id\":\"audit_fx\",\"color\":[10,20,30,180],\"radius\":40,\"durationTicks\":12,\"shape\":\"glow\"}],\"coins\":[{\"id\":\"audit_coin\",\"name\":\"审计币\",\"sunValue\":3}],\"gridItems\":[{\"id\":\"audit_item\",\"name\":\"审计物\",\"width\":40,\"height\":40}],\"zombieArchetypes\":[{\"id\":\"audit_zombie\",\"name\":\"审计僵尸\",\"healthScale\":1.1}],\"spells\":[{\"id\":\"audit_spell\",\"name\":\"审计法术\",\"school\":\"Fire\",\"targeting\":\"none\",\"activation\":\"passive\",\"autocast\":{\"intervalTicks\":123,\"initialDelayTicks\":45,\"jitterTicks\":7,\"maxCasts\":2,\"level\":2,\"persistId\":\"audit.persist\"},\"lifecycle\":{\"mode\":\"triggered\",\"trigger\":{\"when\":\"zombie_died\"}},\"effectGraph\":[{\"op\":\"add_sun\",\"amount\":\"5\"}]}]}";
+				string auditJson = "{\"schemaVersion\":1,\"owner\":\"audit_owner_x\",\"reactionSettings\":{\"tagLifetimeTicks\":77},\"vfx\":[{\"id\":\"audit_fx\",\"color\":[10,20,30,180],\"radius\":40,\"durationTicks\":12,\"shape\":\"glow\"}],\"coins\":[{\"id\":\"audit_coin\",\"name\":\"审计币\",\"sunValue\":3}],\"gridItems\":[{\"id\":\"audit_item\",\"name\":\"审计物\",\"width\":40,\"height\":40}],\"zombieArchetypes\":[{\"id\":\"audit_zombie\",\"name\":\"审计僵尸\",\"healthScale\":1.1}],\"spells\":[{\"id\":\"audit_spell\",\"name\":\"审计法术\",\"school\":\"Fire\",\"targeting\":\"none\",\"activation\":\"passive\",\"autocast\":{\"intervalTicks\":123,\"initialDelayTicks\":45,\"jitterTicks\":7,\"maxCasts\":2,\"persistId\":\"audit.persist\"},\"lifecycle\":{\"mode\":\"triggered\",\"trigger\":{\"when\":\"zombie_died\"}},\"effectGraph\":[{\"op\":\"add_sun\",\"amount\":\"5\"}]}]}";
 				MagicLoadReport auditRep = MagicContentLoader.LoadJson(auditJson, "audit-inline", "audit_owner_x");
 				SpellDefinition owned = MagicSpellCatalog.Get("audit_owner_x:audit_spell");
-				bool ownedOk = auditRep.Errors.Count == 0 && owned != null && owned.OwnerId == "audit_owner_x" && owned.Lifecycle.TriggerEvent == "zombie_died" && owned.HasAutoCast && owned.AutoCastIntervalTicks == 123 && owned.AutoCastInitialDelayTicks == 45 && owned.AutoCastJitterTicks == 7 && owned.AutoCastMaxCasts == 2 && owned.AutoCastLevel == 2 && owned.AutoCastPersistId == "audit.persist";
+				bool ownedOk = auditRep.Errors.Count == 0 && owned != null && owned.OwnerId == "audit_owner_x" && owned.Lifecycle.TriggerEvent == "zombie_died" && owned.HasAutoCast && owned.AutoCastIntervalTicks == 123 && owned.AutoCastInitialDelayTicks == 45 && owned.AutoCastJitterTicks == 7 && owned.AutoCastMaxCasts == 2 && owned.AutoCastPersistId == "audit.persist";
 				bool contentOk = ModCoinApi.GetCoinDefinition("audit_owner_x:audit_coin") != null && ModGridItemApi.GetGridItemDefinition("audit_owner_x:audit_item") != null && ModContentRegistry.GetZombieArchetypeId("audit_owner_x:audit_zombie") > 0 && SpellVfxStyleRegistry.Get("audit_owner_x:audit_fx") != null && ReactionRegistry.TagLifetimeTicks == 77 && auditRep.Coins == 1 && auditRep.GridItems == 1 && auditRep.ZombieArchetypes == 1 && auditRep.VfxStyles == 1;
 				object ab = MagicSelfTest.NewBoard(100); object ap = MagicSelfTest.AddPlant(ab, 200, 1, 2, 220, 200, 7041); IDisposable autoH = owned != null ? SpellAutoCastApi.RegisterDefinition(ab, new SpellBoard(ab).GetPlants()[0], owned) : null;
 				AutoCastInfo[] autoInfos = SpellAutoCastApi.GetAll(ab); bool autoOk = autoH != null && autoInfos.Length == 1 && autoInfos[0].IntervalTicks == 123 && autoInfos[0].PersistId == "audit.persist";
@@ -204,23 +204,23 @@ namespace MagicEdition.Gameplay
 				{
 					Id = "magic_edition:test_ember", Name = "余烬测试", Description = "代码法术抽象类测试", School = SpellSchoolKind.Arcane, SchoolId = "arcane",
 					Targeting = SpellTargetingMode.None, Lifecycle = new SpellLifecycle { Mode = SpellLifecycleMode.Instant, Binding = SpellBinding.Board },
-					Cost = new SunCost(30), MaxLevel = 3, UnlockCondition = MagicUnlockConditions.Always()
+					Cost = new SunCost(30), UnlockCondition = MagicUnlockConditions.Always()
 				};
 				TestEmberSpell code = new TestEmberSpell(def); code.Register();
 				SpellDefinition registered = MagicSpellCatalog.Get(def.Id);
 				bool structure = registered == def && def.CostManagedBySideEffect && def.Effect != null && def.Image != null && def.Image.Render != null;
 				object b = MagicSelfTest.NewBoard(100); SpellCast cast; SpellSystem.Tick(b, 100);
-				bool ok = SpellSystem.TryCast(b, def, new NullCaster(), default(SpellAimPoint), null, 1, out cast);
+				bool ok = SpellSystem.TryCast(b, def, new NullCaster(), default(SpellAimPoint), null, out cast);
 				int sun = ModSceneQuery.Sun(b);
 				Check("C01 abstract Spell SideEffect handles cost inside effect (100-30+10=80)", ok && structure && code.SideCalls == 1 && sun == 80 && cast != null && cast.Paid && cast.Completed);
 				MagicSpellArtResolver.Draw(def, new ModUIRect(10, 10, 80, 80), null, false);
 				MagicSpellArtResolver.Draw(def, new ModUIRect(10, 10, 180, 120), null, true);
 				Check("C02 abstract Spell Render drives button and detail art", code.RenderCalls == 2);
 				object poor = MagicSelfTest.NewBoard(10); SpellCast poorCast;
-				bool poorOk = SpellSystem.TryCast(poor, def, new NullCaster(), default(SpellAimPoint), null, 1, out poorCast);
+				bool poorOk = SpellSystem.TryCast(poor, def, new NullCaster(), default(SpellAimPoint), null, out poorCast);
 				Check("C03 SideEffect PayCost failure aborts cleanly without effect/cooldown/active cast", !poorOk && code.SideCalls == 2 && ModSceneQuery.Sun(poor) == 10 && poorCast != null && !poorCast.Paid && poorCast.Completed && SpellSystem.GetActiveCasts(poor).Length == 0);
 				IDisposable waive = SpellInterceptorPipeline.Register(SpellInterceptorStage.Pay, p => { if (p.Cast != null && p.Cast.Definition == def) p.CostWaived = true; }, 0);
-				object free = MagicSelfTest.NewBoard(10); SpellCast freeCast; bool freeOk = SpellSystem.TryCast(free, def, new NullCaster(), default(SpellAimPoint), null, 1, out freeCast);
+				object free = MagicSelfTest.NewBoard(10); SpellCast freeCast; bool freeOk = SpellSystem.TryCast(free, def, new NullCaster(), default(SpellAimPoint), null, out freeCast);
 				waive.Dispose();
 				Check("C04 Pay interceptor waiver respected inside code SideEffect cost", freeOk && ModSceneQuery.Sun(free) == 20 && freeCast != null && freeCast.Paid);
 				// 世界释放渲染：活跃持续施法每帧调用 RenderCast，结束后余辉继续一段；瞬间法术成功后进入余辉。
@@ -237,7 +237,7 @@ namespace MagicEdition.Gameplay
 				};
 				TestEmberSpell ward = new TestEmberSpell(wardDef); ward.Register();
 				object rb = MagicSelfTest.NewBoard(100); SpellSystem.Tick(rb, 200); SpellCast wc;
-				bool wok = SpellSystem.TryCast(rb, wardDef, new NullCaster(), new SpellAimPoint { Valid = true, Row = 1, Col = 3, X = 360, Y = 240 }, null, 1, out wc);
+				bool wok = SpellSystem.TryCast(rb, wardDef, new NullCaster(), new SpellAimPoint { Valid = true, Row = 1, Col = 3, X = 360, Y = 240 }, null, out wc);
 				SpellSystem.RenderCodeSpells(rb, null); int w1 = ward.CastRenderCalls; bool wActive = ward.LastActive && !ward.LastAfterglow;
 				SpellSystem.Tick(rb, 225); SpellSystem.RenderCodeSpells(rb, null); int w2 = ward.CastRenderCalls;
 				SpellSystem.Tick(rb, 251); SpellSystem.RenderCodeSpells(rb, null); int w3 = ward.CastRenderCalls; bool wAfter = ward.LastAfterglow;
@@ -254,11 +254,11 @@ namespace MagicEdition.Gameplay
 				Check("C07 abstract SpellSchool subclass drives button and school default images", schoolReg && school.ButtonCalls == 1 && school.ImageCalls == 3);
 				school.Unregister();
 				ward.Unregister();
-				// 法术自己定义等级成长：Lv2 支付30、按自身公式获得 10*Level=20 阳光。
+				// 法术自身副作用：支付30、副作用加 10 阳光（无等级参数，结果与基础施放一致）。
 				object lb = MagicSelfTest.NewBoard(100); SpellSystem.Tick(lb, 300); SpellCast l2cast;
-				int sideBefore2 = code.SideCalls; bool l2ok = SpellSystem.TryCast(lb, def, new NullCaster(), default(SpellAimPoint), null, 2, out l2cast);
+				int sideBefore2 = code.SideCalls; bool l2ok = SpellSystem.TryCast(lb, def, new NullCaster(), default(SpellAimPoint), null, out l2cast);
 				int l2sun = ModSceneQuery.Sun(lb);
-				Check("C08 spell-owned level scaling: SideEffect Lv2 pays30 adds20 =>90", l2ok && l2cast != null && l2cast.Level == 2 && l2sun == 90 && code.SideCalls == sideBefore2 + 1);
+				Check("C08 spell-owned SideEffect without level: pays30 adds10 =>80", l2ok && l2cast != null && l2sun == 80 && code.SideCalls == sideBefore2 + 1);
 				code.Unregister();
 				SpellSystem.ClearBoard(b); SpellSystem.ClearBoard(poor); SpellSystem.ClearBoard(free); SpellSystem.ClearBoard(rb); SpellSystem.ClearBoard(lb);
 			});
@@ -334,9 +334,9 @@ namespace MagicEdition.Gameplay
 				// G05 zone 形状 JSON 化：row/rect 仅命中指定行/矩形，不再只能圆形。
 				object zb = MagicSelfTest.NewBoard(100); object zr1 = MagicSelfTest.AddZombie(zb, 500, 1, 400, 200, 9731); object zr2 = MagicSelfTest.AddZombie(zb, 500, 2, 400, 300, 9732);
 				SpellDefinition rowDef = new SpellDefinition { Id = "magic_edition:audit_zone_row", Name = "行区域", School = SpellSchoolKind.Arcane, SchoolId = "arcane", Targeting = SpellTargetingMode.Point, Lifecycle = new SpellLifecycle { Mode = SpellLifecycleMode.Instant, Binding = SpellBinding.Location }, Effect = new GraphEffect(new EffectGraph(new EffectNode[] { new ZoneNode { Shape = "row", Row = "1", Damage = "10", AffectZombies = true } })) };
-				SpellCast zc; bool zOk = SpellSystem.TryCast(zb, rowDef, new NullCaster(), new SpellAimPoint { Valid = true, Row = 0, Col = 2, X = 300, Y = 150 }, null, 1, out zc);
+				SpellCast zc; bool zOk = SpellSystem.TryCast(zb, rowDef, new NullCaster(), new SpellAimPoint { Valid = true, Row = 0, Col = 2, X = 300, Y = 150 }, null, out zc);
 				SpellDefinition rectDef = new SpellDefinition { Id = "magic_edition:audit_zone_rect", Name = "矩形区域", School = SpellSchoolKind.Arcane, SchoolId = "arcane", Targeting = SpellTargetingMode.Point, Lifecycle = new SpellLifecycle { Mode = SpellLifecycleMode.Instant, Binding = SpellBinding.Location }, Effect = new GraphEffect(new EffectGraph(new EffectNode[] { new ZoneNode { Shape = "rect", MinRow = "2", MaxRow = "2", MinCol = "0", MaxCol = "8", Damage = "7", AffectZombies = true } })) };
-				bool zOk2 = SpellSystem.TryCast(zb, rectDef, new NullCaster(), new SpellAimPoint { Valid = true, Row = 0, Col = 2, X = 300, Y = 150 }, null, 1, out zc);
+				bool zOk2 = SpellSystem.TryCast(zb, rectDef, new NullCaster(), new SpellAimPoint { Valid = true, Row = 0, Col = 2, X = 300, Y = 150 }, null, out zc);
 				int zHp1 = (int)MagicSelfTest.Get(zr1, "mBodyHealth"), zHp2 = (int)MagicSelfTest.Get(zr2, "mBodyHealth");
 				Check("G05 zone JSON shapes row/rect target correct rows only [ok=" + zOk + "/" + zOk2 + " hp=" + zHp1 + "/" + zHp2 + "]", zOk && zOk2 && zHp1 == 490 && zHp2 == 493);
 
@@ -524,6 +524,99 @@ namespace MagicEdition.Gameplay
 				SpellBindingInfo[] info2 = SpellBindings.GetAll(dst);
 				Check("B07 binding snapshot/restore preserves state and resumes schedule", hp != null && ps1 == 1050 && restoredBinding && ps2 == 1050 && info2.Length == 1 && info2[0].CastsDone == 2);
 				SpellBindings.ClearBoard(src); SpellBindings.ClearBoard(dst);
+				// B08 CastActive 计入绑定 CastsDone、触发 BeforeCast/AfterCast、受 MaxCasts 限制并随快照持久化
+				SpellBindings.ClearBoard(b);
+				int effectCalls = 0, effectSeenPrevCasts = -1, afterCalls = 0, lastAfterOkCalls = 0; bool blockNext = false;
+				List<int> beforeSeen = new List<int>(), afterSeen = new List<int>(), varCastsSeen = new List<int>();
+				SpellDefinition actDef = new SpellDefinition
+				{
+					Id = "magic_edition:selftest_active_count", OwnerId = "magic_edition", Name = "主动计数自检",
+					UsableBy = SpellUsageFlags.Plant, Activation = SpellActivationMode.Active, Targeting = SpellTargetingMode.Point,
+					Cost = new NoneCost(), Lifecycle = new SpellLifecycle { Mode = SpellLifecycleMode.Instant, Binding = SpellBinding.Target },
+					Effect = new ActionEffect(ctx =>
+					{
+						effectCalls++;
+						SpellBindingInfo[] cur = SpellBindings.GetAll(ctx.TheBoard).Where(x => x.Spell == ctx.Cast.Definition).ToArray();
+						effectSeenPrevCasts = cur.Length > 0 ? cur[0].CastsDone : -1;
+						object bc; varCastsSeen.Add(ctx.Cast.Variables.TryGetValue("bindingCasts", out bc) && bc is int ? (int)bc : -999);
+					})
+				};
+				actDef = MagicSpellCatalog.Get(actDef.Id) ?? MagicSpellCatalog.Register(actDef);
+				// 无匹配绑定时 CastActive 仍可直接释放，且没有副作用回调，也不注入 bindingCasts
+				bool unboundOk = SpellBindings.CastActive(b, pt, actDef) && effectCalls == 1 && afterCalls == 0 && SpellBindings.GetAll(b).Length == 0 && varCastsSeen.Count == 1 && varCastsSeen[0] == -999;
+				effectCalls = 0; varCastsSeen.Clear();
+				Action<SpellBindingContext> onBefore = c => { beforeSeen.Add(c.CastsDone); if (blockNext) c.Cancel("test_block"); };
+				Action<SpellBindingContext, bool> onAfter = (c, ok) => { afterCalls++; if (ok) { lastAfterOkCalls++; afterSeen.Add(c.CastsDone); } };
+				SpellBindingHandle hAct = SpellBindings.BindActive(b, pt, actDef, new SpellBindingOptions
+				{
+					MaxCasts = 3, PersistId = "test.binding.active", BeforeCast = onBefore, AfterCast = onAfter
+				});
+				bool ac1 = SpellBindings.CastActive(b, pt, actDef);
+				SpellBindingInfo[] ai1 = SpellBindings.GetAll(b);
+				blockNext = true; bool acCancel = SpellBindings.CastActive(b, pt, actDef); blockNext = false;
+				SpellBindingInfo[] aiCancel = SpellBindings.GetAll(b);
+				bool ac2 = SpellBindings.CastActive(b, pt, actDef);
+				SpellBindingInfo[] ai2 = SpellBindings.GetAll(b);
+				int prevBeforeThird = effectSeenPrevCasts;
+				List<SpellBindingSnapshot> snaps = SpellBindings.ExportSnapshots(b);
+				SpellBindings.RegisterPersistFactory("test.binding.active", rc => new SpellBindingOptions { MaxCasts = 3, PersistId = "test.binding.active", BeforeCast = onBefore, AfterCast = onAfter });
+				object dstA = MagicSelfTest.NewBoard(1000); MagicSelfTest.AddPlant(dstA, 300, 1, 2, 220, 200, 9301);
+				int restoredA = SpellBindings.RestoreSnapshots(dstA, snaps);
+				SpellTarget ptDst = new SpellBoard(dstA).GetPlants()[0];
+				SpellBindingInfo[] aiDstBefore = SpellBindings.GetAll(dstA);
+				bool ac3 = SpellBindings.CastActive(dstA, ptDst, actDef);
+				bool removedAtMax = aiDstBefore.Length == 1 && aiDstBefore[0].CastsDone == 2 && SpellBindings.GetAll(dstA).Length == 0;
+				bool b08 = unboundOk && hAct != null && ac1 && !acCancel && ac2 && ac3
+					&& ai1.Length == 1 && ai1[0].CastsDone == 1
+					&& aiCancel.Length == 1 && aiCancel[0].CastsDone == 1
+					&& ai2.Length == 1 && ai2[0].CastsDone == 2
+					&& beforeSeen.Count == 4 && beforeSeen[0] == 0 && beforeSeen[1] == 1 && beforeSeen[2] == 1 && beforeSeen[3] == 2
+					&& afterSeen.Count == 3 && afterSeen[0] == 1 && afterSeen[1] == 2 && afterSeen[2] == 3 && afterCalls == 3 && lastAfterOkCalls == 3
+					&& effectCalls == 3 && prevBeforeThird == 1 && effectSeenPrevCasts == 2
+					&& varCastsSeen.Count == 3 && varCastsSeen[0] == 0 && varCastsSeen[1] == 1 && varCastsSeen[2] == 2
+					&& restoredA == 1 && removedAtMax;
+				Check("B08 CastActive updates CastsDone, BeforeCast/AfterCast, MaxCasts and snapshot persistence [before=" + string.Join(",", beforeSeen) + " after=" + string.Join(",", afterSeen) + " var=" + string.Join(",", varCastsSeen) + "]", b08);
+				// B08b 可选开关 CountActiveCasts=false 时 CastActive 对该绑定不计数也不触发回调
+				SpellBindings.ClearBoard(b);
+				int ncBefore = 0, ncAfter = 0;
+				SpellBindingHandle hNoCount = SpellBindings.BindActive(b, pt, actDef, new SpellBindingOptions { CountActiveCasts = false, BeforeCast = c => ncBefore++, AfterCast = (c, ok) => ncAfter++ });
+				bool ncOk = SpellBindings.CastActive(b, pt, actDef);
+				SpellBindingInfo[] ncInfo = SpellBindings.GetAll(b);
+				Check("B08b CastActive CountActiveCasts=false skips counting and callbacks", ncOk && hNoCount != null && ncInfo.Length == 1 && ncInfo[0].CastsDone == 0 && ncBefore == 0 && ncAfter == 0);
+				if (hNoCount != null) hNoCount.Dispose();
+				if (hAct != null) hAct.Dispose();
+				SpellBindings.ClearBoard(dstA); SpellBindings.ClearBoard(b);
+				SpellBindings.UnregisterPersistFactory("test.binding.active");
+				MagicSpellCatalog.Unregister(actDef.Id);
+				// B09 绑定施法注入 cast.Variables["bindingCasts"] 供伤害公式读取，且 DurationFormula 可读取 cast.Variables
+				object b9 = MagicSelfTest.NewBoard(1000);
+				MagicSelfTest.AddPlant(b9, 300, 1, 2, 220, 200, 9601); MagicSelfTest.AddZombie(b9, 2000, 1, 400, 200, 9602);
+				SpellTarget pt9 = new SpellBoard(b9).GetPlants()[0];
+				SpellSystem.Tick(b9, 100); SpellBindings.ClearBoard(b9); SpellBindings.Tick(b9);
+				SpellDefinition b9Def = new SpellDefinition
+				{
+					Id = "magic_edition:selftest_binding_casts_var", OwnerId = "magic_edition", Name = "绑定次数变量自检",
+					UsableBy = SpellUsageFlags.Plant, Activation = SpellActivationMode.Passive, Targeting = SpellTargetingMode.Point,
+					Cost = new NoneCost(),
+					Lifecycle = new SpellLifecycle { Mode = SpellLifecycleMode.Duration, DurationTicks = 100, DurationFormula = "100 + bindingCasts * 20", TickIntervalTicks = 50, Binding = SpellBinding.Location },
+					Effect = new GraphEffect(new EffectGraph(new EffectNode[] { new DamageNode { Amount = "10 + bindingCasts * 10", Target = "all_zombies" } }))
+				};
+				b9Def = MagicSpellCatalog.Get(b9Def.Id) ?? MagicSpellCatalog.Register(b9Def);
+				SpellBindingHandle hB9 = SpellBindings.BindOnEvent(b9, pt9, b9Def, SpellBindingTriggers.CustomEvent, new SpellBindingOptions { CustomEventName = "b9_ev" });
+				int zhp0 = new SpellBoard(b9).GetZombies()[0].Health;
+				SpellBindings.Tick(b9); int nB9_1 = SpellBindings.NotifyCustomEvent(b9, "b9_ev", pt9);
+				int zhp1 = new SpellBoard(b9).GetZombies()[0].Health;
+				SpellCast[] live1 = SpellSystem.GetActiveCasts(b9).Where(c => c.Definition == b9Def).OrderByDescending(c => c.RuntimeId).ToArray();
+				SpellBindings.Tick(b9); int nB9_2 = SpellBindings.NotifyCustomEvent(b9, "b9_ev", pt9);
+				int zhp2 = new SpellBoard(b9).GetZombies()[0].Health;
+				SpellCast[] live2 = SpellSystem.GetActiveCasts(b9).Where(c => c.Definition == b9Def).OrderByDescending(c => c.RuntimeId).ToArray();
+				bool b09 = hB9 != null && nB9_1 == 1 && nB9_2 == 1
+					&& zhp0 - zhp1 == 10 && zhp1 - zhp2 == 20
+					&& live1.Length == 1 && live1[0].RemainingTicks == 100
+					&& live2.Length == 2 && live2[0].RemainingTicks == 120;
+				Check("B09 bindingCasts flows into damage formula and DurationFormula [dmg=" + (zhp0 - zhp1) + "/" + (zhp1 - zhp2) + " dur=" + (live1.Length > 0 ? live1[0].RemainingTicks : -1) + "/" + (live2.Length > 0 ? live2[0].RemainingTicks : -1) + "]", b09);
+				if (hB9 != null) hB9.Dispose();
+				SpellBindings.ClearBoard(b9); SpellSystem.ClearBoard(b9); MagicSpellCatalog.Unregister(b9Def.Id);
 			});
 		}
 

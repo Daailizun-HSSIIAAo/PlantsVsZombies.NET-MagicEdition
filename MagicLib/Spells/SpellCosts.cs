@@ -37,7 +37,7 @@ namespace MagicEdition.Spells
 	public sealed class SunCost : SpellCost
 	{
 		public int Amount;
-		/// <summary>可选法术自己的费用公式（可使用 level/var/stat 等）；非空时优先于固定 Amount。</summary>
+		/// <summary>可选法术自己的费用公式（可使用 var/stat 等）；非空时优先于固定 Amount。</summary>
 		public string Formula = string.Empty;
 		public SunCost(int theAmount, string theFormula = null) { this.Amount = Math.Max(0, theAmount); this.Formula = theFormula ?? string.Empty; }
 		public int ResolveAmount(SpellCast theCast)
@@ -71,7 +71,7 @@ namespace MagicEdition.Spells
 	{
 		public string ResourceId;
 		public int Amount;
-		/// <summary>可选资源消耗公式（可使用 level/resource()/var() 等）；非空时优先于固定 Amount。</summary>
+		/// <summary>可选资源消耗公式（可使用 resource()/var()/stat() 等）；非空时优先于固定 Amount。</summary>
 		public string Formula = string.Empty;
 		public EnergyCost(string theResourceId, int theAmount, string theFormula = null) { this.ResourceId = theResourceId; this.Amount = Math.Max(0, theAmount); this.Formula = theFormula ?? string.Empty; }
 		public int ResolveAmount(SpellCast theCast)

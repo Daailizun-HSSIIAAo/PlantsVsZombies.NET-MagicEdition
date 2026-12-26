@@ -52,7 +52,7 @@ namespace MagicEdition.Spells
 	{
 		public SpellLifecycleMode Mode = SpellLifecycleMode.Instant;
 		public int DurationTicks;
-		/// <summary>可选法术自定义持续时长公式（可使用 level/var/stat 等）；非空时优先于 DurationTicks，由法术自己决定成长。</summary>
+		/// <summary>可选法术自定义持续时长公式（可使用 var/stat、cast.Variables 数值/布尔变量及绑定注入的 bindingCasts 等）；非空时优先于 DurationTicks。</summary>
 		public string DurationFormula = string.Empty;
 		public int TickIntervalTicks;
 		public int Repeats;
@@ -87,6 +87,21 @@ namespace MagicEdition.Spells
 		public SpellSchoolKind School = SpellSchoolKind.Arcane;
 		/// <summary>派系注册 Id（默认与 School 枚举小写一致；第三方可注册自定义派系 Id）。</summary>
 		public string SchoolId = "arcane";
+		private float mPower = 1f;
+		/// <summary>法术强度（浮点，默认 1.0）：用于僵尸/精英抽法术容量（点数 × 强度）、击杀能量（能量 += Power）与星星颜色；JSON 字段 "power"。合成产物未显式设定时由 SpellFusion 按原料法强乘积 × 原料数量对应倍率（2 个 ×1.5、3 个 ×2.25……）自动推断并写入。</summary>
+		public float Power
+		{
+			get { return mPower; }
+			set { mPower = value; HasExplicitPower = true; }
+		}
+		/// <summary>是否显式设定过法强（代码给 Power 赋值，或 JSON 含 "power" 字段）。false 时合成产物可自动推断法强。</summary>
+		public bool HasExplicitPower { get; internal set; }
+		/// <summary>写入系统推断/默认的法强值，不将其标记为“显式设定”。</summary>
+		public void SetInferredPower(float value) { mPower = value; }
+		/// <summary>法术默认权重（浮点，默认 1.0）：供僵尸/精英抽法术等按权重抽取使用。与法术表条目的 Weight 相乘得到有效权重（两者默认均为 1）；任一项为 0 时该法术不参与当次权重随机。JSON 字段 "weight"。</summary>
+		public float Weight = 1f;
+		/// <summary>true 表示仅能通过特殊机制（如法术合成）获得：自动解锁后也不会在选卡页候选中直接出现，且 TryToggleLoadout 拒绝直接选入。</summary>
+		public bool FusionOnly;
 		public string[] Tags = new string[0];
 		public SpellTargetingMode Targeting = SpellTargetingMode.Entity;
 		/// <summary>可使用该法术的对象集合；默认 Player。多选（如 Plant|Player）时 Exclusivity=NonExclusive。</summary>
@@ -129,8 +144,7 @@ namespace MagicEdition.Spells
 		public int AutoCastInitialDelayTicks = 300;
 		public int AutoCastJitterTicks = 30;
 		public int AutoCastMaxCasts = 0;
-		public int AutoCastLevel = 1;
-		/// <summary>自动施法前判断公式（数学真值/比较/逻辑，可使用 level/resource()/stat()/var()；空或 1=恒通过）。</summary>
+		/// <summary>自动施法前判断公式（数学真值/比较/逻辑，可使用 resource()/stat()/var()；空或 1=恒通过）。</summary>
 		public string AutoCastCondition = string.Empty;
 		public string AutoCastPersistId = string.Empty;
 		/// <summary>声明式自动施法宿主：目标实体种类（plant/griditem/coin/zombie/projectile）与内容 Id；非空时 MagicGameplay 自动为匹配实体注册，无需第三方生成回调手写 RegisterDefinition。</summary>
@@ -151,7 +165,6 @@ namespace MagicEdition.Spells
 		public string CastVfxId = string.Empty;
 		// ---- 卡组/图鉴/进度元数据 ----
 		public int DeckCost = 1;
-		public int MaxLevel = 1;
 		public int UnlockCost;
 		public bool StartsUnlocked;
 		public string UnlockHint = string.Empty;
@@ -185,8 +198,6 @@ namespace MagicEdition.Spells
 		public SpellBinding Binding = SpellBinding.Location;
 		public int RemainingTicks;
 		public int TriggerCount;
-		/// <summary>施法等级（1..MaxLevel，由施法者/界面传入）；法术自行决定各级效果。</summary>
-		public int Level = 1;
 		public Dictionary<string, object> Variables = new Dictionary<string, object>(StringComparer.Ordinal);
 		// ---- 运行时（public 只读语义由 SpellSystem 维护；供效果子类/UI 查询）----
 		public object BoardObject;
@@ -240,7 +251,6 @@ namespace MagicEdition.Spells
 		public object TheBoard { get { return this.Board != null ? this.Board.BoardObject : null; } }
 
 		/// <summary>本次施法等级；各法术自行按需使用。</summary>
-		public int Level { get { return this.Cast != null ? this.Cast.Level : 1; } }
 	}
 
 	public sealed class SpellLogger

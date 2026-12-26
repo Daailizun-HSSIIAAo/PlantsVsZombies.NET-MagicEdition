@@ -44,7 +44,7 @@ namespace MagicEdition.Spells
 		/// <summary>构造公式上下文：pointer.* / field.in / cell.* / target.*（由 EffectGraphContext.BindTarget 提供）。</summary>
 		public SpellFormulaContext ToFormulaContext()
 		{
-			SpellCast probe = new SpellCast { Definition = this.Definition, BoardObject = this.BoardObject, Level = 1 };
+			SpellCast probe = new SpellCast { Definition = this.Definition, BoardObject = this.BoardObject };
 			if (this.HasCell) probe.Aim = new SpellAimPoint { Valid = true, Row = this.CellRow, Col = this.CellCol, X = this.PointerX, Y = this.PointerY };
 			SpellFormulaContext fc = new SpellFormulaContext { Spell = new SpellContext { Board = this.Board, Cast = probe } };
 			Action<string, float> set = delegate(string k, float v) { fc.Variables[k] = v; };

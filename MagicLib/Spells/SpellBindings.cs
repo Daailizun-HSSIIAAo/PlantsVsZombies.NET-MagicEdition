@@ -146,7 +146,6 @@ namespace MagicEdition.Spells
 		public bool PersistAcrossSave = true;
 		/// <summary>非空且 PersistAcrossSave=true 时进入运行态存档；读档由注册的 PersistFactory 或自动重建。</summary>
 		public string PersistId = string.Empty;
-		public int Level = 1;
 		/// <summary>运行时条件谓词（AND）；所有条件为真且 BeforeCast 未取消才会释放。</summary>
 		public List<Func<SpellBindingContext, bool>> Conditions = new List<Func<SpellBindingContext, bool>>();
 		/// <summary>引用 SpellBindingConditionRegistry 的命名条件（AND）。</summary>
@@ -156,8 +155,10 @@ namespace MagicEdition.Spells
 		public SpellTargetSelector Selector;
 		/// <summary>真正施法前的最后审核：可设置 ctx.Cancelled / ctx.CancelReason 阻止本次释放。</summary>
 		public Action<SpellBindingContext> BeforeCast;
-		/// <summary>每次触发尝试结束后回调；(context, castSucceeded)。</summary>
+		/// <summary>每次触发尝试结束后回调；(context, castSucceeded)。ctx.CastsDone 在成功时已回写为本次之后的新次数。</summary>
 		public Action<SpellBindingContext, bool> AfterCast;
+		/// <summary>CastActive 是否计入该绑定的 CastsDone 并触发其 BeforeCast/AfterCast；默认 true。设为 false 时 CastActive 对该绑定等同无绑定直接施法。</summary>
+		public bool CountActiveCasts = true;
 	}
 
 	public sealed class SpellBindingRestoreContext
@@ -185,7 +186,7 @@ namespace MagicEdition.Spells
 	{
 		public string PersistId = string.Empty, SpellId = string.Empty, OwnerId = string.Empty, CustomEventName = string.Empty, EntityDefinitionId = string.Empty;
 		public int EntityKind, EntitySaveId = -1, EntityGridX = -1, EntityGridY = -1;
-		public int Triggers, IntervalTicks, InitialDelayTicks, JitterTicks, MaxCasts, CooldownTicks, ConditionIntervalTicks, Level = 1;
+		public int Triggers, IntervalTicks, InitialDelayTicks, JitterTicks, MaxCasts, CooldownTicks, ConditionIntervalTicks;
 		public bool RemoveOnTrigger, PersistAcrossSave = true;
 		public List<string> ConditionIds = new List<string>();
 		public int CastsDone, NextTickIn = -1, NextConditionIn = -1, ReadyIn = -1, JitterSeed;
@@ -334,7 +335,54 @@ namespace MagicEdition.Spells
 				b.CastsDone = restoreFrom.CastsDone; b.NextTick = restoreFrom.NextTick; b.NextConditionTick = restoreFrom.NextConditionTick; b.ReadyTick = restoreFrom.ReadyTick; b.JitterSeed = restoreFrom.JitterSeed; b.JitterRng = new Random(b.JitterSeed); b.LastAim = restoreFrom.LastAim; b.HasLastAim = restoreFrom.HasLastAim;
 			}
 			BoardState state = For(boardArg, true); lock (sGate) state.Bindings.Add(b);
+			Action<object, SpellTarget, SpellDefinition> added = BindingAdded;
+			if (added != null) { try { added(boardArg, target, def); } catch (Exception ex) { SpellLogger.Warn("BindingAdded observer exception isolated: " + ex.Message); } }
 			return new SpellBindingHandle { BoardObject = boardArg, Id = b.Id, EntryRef = b };
+		}
+
+		/// <summary>新绑定添加后触发（board, target, spell）。观察者若要移除/重绑应排队到安全时机（如 Tick）执行，避免递归修改。</summary>
+		public static event Action<object, SpellTarget, SpellDefinition> BindingAdded;
+
+		public sealed class SpellBindingDetail
+		{
+			public long Id;
+			public SpellDefinition Spell;
+			public SpellBindingOptions Options;
+			public SpellTarget Target;
+			/// <summary>底层实体对象引用（用于判断多个绑定是否绑在同一个实体上）。</summary>
+			public object RawTarget;
+		}
+
+		/// <summary>返回棋盘上当前所有有效绑定的详细快照（含 Options 深拷贝），供对象法术集合检查/合成替换使用。</summary>
+		public static SpellBindingDetail[] GetBindingDetails(object board)
+		{
+			BoardState s = For(board, false); if (s == null) return new SpellBindingDetail[0];
+			List<SpellBindingDetail> list = new List<SpellBindingDetail>();
+			lock (sGate)
+			{
+				foreach (Binding b in s.Bindings)
+				{
+					if (b == null || b.Invalid) continue;
+					list.Add(new SpellBindingDetail { Id = b.Id, Spell = b.Def, Options = CloneOptions(b.Opt), Target = b.Bound, RawTarget = b.RawKey });
+				}
+			}
+			return list.ToArray();
+		}
+
+		public static SpellBindingOptions CloneOptions(SpellBindingOptions o)
+		{
+			if (o == null) return new SpellBindingOptions();
+			return new SpellBindingOptions
+			{
+				Triggers = o.Triggers, IntervalTicks = o.IntervalTicks, InitialDelayTicks = o.InitialDelayTicks, JitterTicks = o.JitterTicks,
+				MaxCasts = o.MaxCasts, CooldownTicks = o.CooldownTicks, ConditionIntervalTicks = o.ConditionIntervalTicks,
+				CustomEventName = o.CustomEventName ?? string.Empty, RemoveOnTrigger = o.RemoveOnTrigger, PersistAcrossSave = o.PersistAcrossSave,
+				PersistId = string.Empty,
+				Conditions = o.Conditions != null ? new List<Func<SpellBindingContext, bool>>(o.Conditions) : new List<Func<SpellBindingContext, bool>>(),
+				ConditionIds = o.ConditionIds != null ? new List<string>(o.ConditionIds) : new List<string>(),
+				CasterFactory = o.CasterFactory, AimFactory = o.AimFactory, Selector = o.Selector,
+				BeforeCast = o.BeforeCast, AfterCast = o.AfterCast, CountActiveCasts = o.CountActiveCasts
+			};
 		}
 
 		public static bool IsActive(object board, long id)
@@ -434,14 +482,15 @@ namespace MagicEdition.Spells
 			try
 			{
 				SpellCast cast;
-				ok = SpellSystem.TryCast(b.BoardObject, b.Def, caster, aim, b.Opt.Selector, Math.Max(1, b.Opt.Level), out cast);
+				Dictionary<string, object> initVars = new Dictionary<string, object>(StringComparer.Ordinal) { ["bindingCasts"] = b.CastsDone };
+				ok = SpellSystem.TryCast(b.BoardObject, b.Def, caster, aim, b.Opt.Selector, out cast, initVars);
 			}
 			catch (Exception ex) { SpellLogger.Warn("binding cast exception isolated: " + ex.Message); ok = false; }
 			finally { sDepth--; }
 			if (ok)
 			{
 				sCastsThisTick++;
-				b.CastsDone++; b.ReadyTick = now + Math.Max(0, b.Opt.CooldownTicks);
+				b.CastsDone++; ctx.CastsDone = b.CastsDone; b.ReadyTick = now + Math.Max(0, b.Opt.CooldownTicks);
 				if (b.Opt.MaxCasts > 0 && b.CastsDone >= b.Opt.MaxCasts) b.Invalid = true;
 			}
 			if (b.Opt.AfterCast != null) { try { b.Opt.AfterCast(ctx, ok); } catch (Exception ex) { SpellLogger.Warn("binding AfterCast exception isolated: " + ex.Message); } }
@@ -563,15 +612,64 @@ namespace MagicEdition.Spells
 		}
 		public static void NotifyPlantProducedSun(object board, object rawPlant, object payload = null) { NotifyRaw(board, SpellBindingTriggers.PlantProducedSun, SpellEntityKind.Plant, rawPlant, default(SpellTarget), payload, "plant_produced_sun"); }
 
-		/// <summary>主动点击绑定：第三方/UI 点击绑定的对象时调用；校验主动权限（被动法术也可脚本显式触发），强制在对象有效时使用其为施法者。</summary>
-		public static bool CastActive(object board, SpellTarget target, SpellDefinition spell, SpellAimPoint aim = default(SpellAimPoint), SpellCaster caster = null, SpellTargetSelector selector = null, int level = 1)
+		/// <summary>主动点击绑定：第三方/UI 点击绑定的对象时调用；校验主动权限（被动法术也可脚本显式触发），强制在对象有效时使用其为施法者。
+		/// 若该对象上存在同法术且 CountActiveCasts=true 的有效绑定，则先执行各绑定的 BeforeCast（可通过 ctx.Cancel 取消），成功施法后累加绑定 CastsDone、受 MaxCasts 限制并回调 AfterCast；无匹配绑定则直接施法。</summary>
+		public static bool CastActive(object board, SpellTarget target, SpellDefinition spell, SpellAimPoint aim = default(SpellAimPoint), SpellCaster caster = null, SpellTargetSelector selector = null)
 		{
 			if (board == null || spell == null || !spell.IsActive || !target.IsValid) return false;
 			if (spell.EffectiveActivation == SpellActivationMode.Passive && (spell.IsZombieBound || !spell.IsUsableBy(SpellUsageFlags.Player))) return false;
 			SpellAimPoint realAim = aim.Valid ? aim : AimFromTarget(new SpellBoard(board), target);
 			SpellCaster realCaster = caster ?? new EntityCaster { Target = target };
+			int now = SpellSystem.GetCurrentTick(board);
+			object raw = RawOf(target);
+			List<Binding> matched = new List<Binding>();
+			BoardState state = For(board, false);
+			if (state != null && raw != null)
+			{
+				lock (sGate)
+				{
+					foreach (Binding b in state.Bindings)
+					{
+						if (b == null || b.Invalid || b.Def == null || b.Opt == null || !b.Opt.CountActiveCasts) continue;
+						if (!ReferenceEquals(b.Def, spell) && (string.IsNullOrEmpty(spell.Id) || !string.Equals(b.Def.Id, spell.Id, StringComparison.OrdinalIgnoreCase))) continue;
+						if (!ReferenceEquals(b.RawKey, raw)) continue;
+						if (b.Opt.MaxCasts > 0 && b.CastsDone >= b.Opt.MaxCasts) { b.Invalid = true; continue; }
+						matched.Add(b);
+					}
+					state.Bindings.RemoveAll(b => b.Invalid);
+				}
+			}
+			List<KeyValuePair<Binding, SpellBindingContext>> contexts = new List<KeyValuePair<Binding, SpellBindingContext>>();
+			foreach (Binding b in matched)
+			{
+				SpellBindingContext ctx = new SpellBindingContext
+				{
+					BindingId = b.Id, BoardObject = b.BoardObject, Board = b.Board, Bound = b.Bound, Spell = b.Def, Trigger = SpellBindingTriggers.None,
+					EventSource = b.Bound, EventName = "active", CurrentTick = now, CastsDone = b.CastsDone
+				};
+				try { if (b.Opt.BeforeCast != null) b.Opt.BeforeCast(ctx); }
+				catch (Exception ex) { SpellLogger.Warn("binding CastActive BeforeCast exception isolated: " + ex.Message); }
+				if (ctx.Cancelled) return false;
+				contexts.Add(new KeyValuePair<Binding, SpellBindingContext>(b, ctx));
+			}
 			SpellCast cast;
-			return SpellSystem.TryCast(board, spell, realCaster, realAim, selector, Math.Max(1, level), out cast);
+			Dictionary<string, object> initVars = matched.Count > 0 ? new Dictionary<string, object>(StringComparer.Ordinal) { ["bindingCasts"] = matched[0].CastsDone } : null;
+			bool ok = SpellSystem.TryCast(board, spell, realCaster, realAim, selector, out cast, initVars);
+			foreach (KeyValuePair<Binding, SpellBindingContext> kv in contexts)
+			{
+				Binding b = kv.Key; SpellBindingContext ctx = kv.Value;
+				if (ok)
+				{
+					b.CastsDone++; ctx.CastsDone = b.CastsDone; b.ReadyTick = now + Math.Max(0, b.Opt.CooldownTicks);
+					if (b.Opt.MaxCasts > 0 && b.CastsDone >= b.Opt.MaxCasts)
+					{
+						b.Invalid = true;
+						if (state != null) lock (sGate) state.Bindings.Remove(b);
+					}
+				}
+				if (b.Opt.AfterCast != null) { try { b.Opt.AfterCast(ctx, ok); } catch (Exception ex) { SpellLogger.Warn("binding CastActive AfterCast exception isolated: " + ex.Message); } }
+			}
+			return ok;
 		}
 
 		// ================= 持久化：第三方工厂 + 自动重建 =================
@@ -603,7 +701,7 @@ namespace MagicEdition.Spells
 				SpellBindingSnapshot s = new SpellBindingSnapshot
 				{
 					PersistId = b.Opt.PersistId, SpellId = b.Def.Id, OwnerId = b.OwnerId, Triggers = (int)b.Opt.Triggers, IntervalTicks = b.Opt.IntervalTicks, InitialDelayTicks = b.Opt.InitialDelayTicks,
-					JitterTicks = b.Opt.JitterTicks, MaxCasts = b.Opt.MaxCasts, CooldownTicks = b.Opt.CooldownTicks, ConditionIntervalTicks = b.Opt.ConditionIntervalTicks, Level = b.Opt.Level,
+					JitterTicks = b.Opt.JitterTicks, MaxCasts = b.Opt.MaxCasts, CooldownTicks = b.Opt.CooldownTicks, ConditionIntervalTicks = b.Opt.ConditionIntervalTicks,
 					RemoveOnTrigger = b.Opt.RemoveOnTrigger, PersistAcrossSave = b.Opt.PersistAcrossSave, ConditionIds = new List<string>(b.Opt.ConditionIds), CustomEventName = b.Opt.CustomEventName,
 					CastsDone = b.CastsDone, NextTickIn = b.NextTick >= 0 ? Math.Max(0, b.NextTick - now) : -1, NextConditionIn = b.NextConditionTick >= 0 ? Math.Max(0, b.NextConditionTick - now) : -1,
 					ReadyIn = b.ReadyTick > now ? b.ReadyTick - now : 0, JitterSeed = b.JitterSeed, EntityKind = (int)b.Bound.Kind
@@ -632,7 +730,7 @@ namespace MagicEdition.Spells
 				lock (sGate) { FactoryEntry fe; if (sFactories.TryGetValue(s.PersistId, out fe) && fe != null && fe.Factory != null) { try { opt = fe.Factory(new SpellBindingRestoreContext { BoardObject = board, Bound = target, Spell = def, Snapshot = s }); } catch (Exception ex) { SpellLogger.Warn("binding restore factory failed for " + s.PersistId + ": " + ex.Message); } } }
 				if (opt == null)
 				{
-					opt = new SpellBindingOptions { Triggers = (SpellBindingTriggers)s.Triggers, IntervalTicks = s.IntervalTicks, InitialDelayTicks = s.InitialDelayTicks, JitterTicks = s.JitterTicks, MaxCasts = s.MaxCasts, CooldownTicks = s.CooldownTicks, ConditionIntervalTicks = s.ConditionIntervalTicks, Level = Math.Max(1, s.Level), RemoveOnTrigger = s.RemoveOnTrigger, PersistAcrossSave = s.PersistAcrossSave, PersistId = s.PersistId, CustomEventName = s.CustomEventName, ConditionIds = s.ConditionIds != null ? new List<string>(s.ConditionIds) : new List<string>() };
+					opt = new SpellBindingOptions { Triggers = (SpellBindingTriggers)s.Triggers, IntervalTicks = s.IntervalTicks, InitialDelayTicks = s.InitialDelayTicks, JitterTicks = s.JitterTicks, MaxCasts = s.MaxCasts, CooldownTicks = s.CooldownTicks, ConditionIntervalTicks = s.ConditionIntervalTicks, RemoveOnTrigger = s.RemoveOnTrigger, PersistAcrossSave = s.PersistAcrossSave, PersistId = s.PersistId, CustomEventName = s.CustomEventName, ConditionIds = s.ConditionIds != null ? new List<string>(s.ConditionIds) : new List<string>() };
 				}
 				opt.PersistAcrossSave = s.PersistAcrossSave; opt.PersistId = s.PersistId;
 				Binding restore = new Binding { CastsDone = s.CastsDone, NextTick = s.NextTickIn >= 0 ? now + s.NextTickIn : -1, NextConditionTick = s.NextConditionIn >= 0 ? now + s.NextConditionIn : -1, ReadyTick = now + Math.Max(0, s.ReadyIn), JitterSeed = s.JitterSeed, HasLastAim = s.Triggers == 0 };

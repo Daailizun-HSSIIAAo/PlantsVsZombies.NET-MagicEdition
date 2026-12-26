@@ -23,8 +23,6 @@ namespace MagicEdition.Spells
 		public bool CancelOnCasterDeath = true;
 		/// <summary>持久化键（非空时进入法术运行态存档；读档由宿主按该键重建代理）。空=仅本局运行时。</summary>
 		public string PersistId = string.Empty;
-		/// <summary>法术等级（影响属性加成）。</summary>
-		public int Level = 1;
 		/// <summary>达到 MaxCasts 或自动注销时回调（如传送门墓碑耗尽自毁）；不持久化，读档由工厂重建。</summary>
 		public Action<SpellTarget> OnExhausted;
 	}
@@ -43,7 +41,6 @@ namespace MagicEdition.Spells
 		public int InitialDelayTicks;
 		public int MaxCasts;
 		public int JitterTicks;
-		public int Level = 1;
 		public int NextTick;
 		public int CastsDone;
 		public int JitterSeed;
@@ -148,7 +145,6 @@ namespace MagicEdition.Spells
 				InitialDelayTicks = theDef.HasAutoCast ? Math.Max(0, theDef.AutoCastInitialDelayTicks) : interval,
 				JitterTicks = theDef.HasAutoCast ? Math.Max(0, theDef.AutoCastJitterTicks) : 0,
 				MaxCasts = theDef.HasAutoCast ? Math.Max(0, theDef.AutoCastMaxCasts) : 0,
-				Level = theDef.HasAutoCast ? Math.Max(1, theDef.AutoCastLevel) : 1,
 				PersistId = persistId ?? (theDef.HasAutoCast ? theDef.AutoCastPersistId : string.Empty),
 				CancelOnCasterDeath = true
 			};
@@ -158,7 +154,7 @@ namespace MagicEdition.Spells
 				opt.ShouldCast = delegate(SpellTarget t)
 				{
 					if (!t.IsValid) return false;
-					SpellCast probe = new SpellCast { Definition = theDef, BoardObject = board, Level = opt.Level };
+					SpellCast probe = new SpellCast { Definition = theDef, BoardObject = board };
 					float v;
 					try { return SpellFormula.TryEvaluate(condition, SpellFormula.ContextFor(probe), out v) && Math.Abs(v) > 1e-6f; }
 					catch (Exception ex) { SpellLogger.Warn("autocast condition invalid (" + theDef.Id + "): " + ex.Message); return false; }
@@ -187,7 +183,6 @@ namespace MagicEdition.Spells
 			r.Options.MaxCasts = theSnapshot.MaxCasts;
 			r.Options.InitialDelayTicks = theSnapshot.InitialDelayTicks;
 			r.Options.JitterTicks = theSnapshot.JitterTicks;
-			r.Options.Level = theSnapshot.Level;
 			r.Options.CancelOnCasterDeath = theSnapshot.CancelOnCasterDeath;
 			return new Handle { Id = id, BoardObject = board, Impl = impl };
 		}
@@ -368,7 +363,7 @@ namespace MagicEdition.Spells
 				SpellAimPoint aim = new SpellAimPoint { Valid = true, Row = e.Entity.Row, Col = e.Entity.Col, X = e.Entity.X, Y = e.Entity.Y };
 				SpellCaster caster = new EntityCaster { Target = e.Entity };
 				SpellCast cast;
-				bool castOk = SpellSystem.TryCast(this.mBoard, e.Definition, caster, aim, e.Options.TargetSelector, Math.Max(1, e.Options.Level), out cast);
+				bool castOk = SpellSystem.TryCast(this.mBoard, e.Definition, caster, aim, e.Options.TargetSelector, out cast);
 				if (castOk)
 				{
 					bool remove = false;
@@ -401,7 +396,7 @@ namespace MagicEdition.Spells
 					s.EntitySaveId = e.Entity.Kind == SpellEntityKind.Plant ? ModSaveApi.GetEntitySaveId(e.Entity.Plant.Plant) : (e.Entity.Kind == SpellEntityKind.Zombie ? ModSaveApi.GetEntitySaveId(e.Entity.Zombie.Zombie) : -1);
 					if (e.Entity.Kind == SpellEntityKind.GridItem && e.Entity.GridItem != null) { s.EntityDefinitionId = e.Entity.GridItem.DefinitionId; s.EntityGridX = e.Entity.GridItem.GridX; s.EntityGridY = e.Entity.GridItem.GridY; }
 					s.IntervalTicks = e.IntervalTicks; s.InitialDelayTicks = e.Options.InitialDelayTicks; s.MaxCasts = e.Options.MaxCasts;
-					s.JitterTicks = e.Options.JitterTicks; s.Level = e.Options.Level; s.NextTick = Math.Max(0, e.NextTick - SpellSystem.GetCurrentTick(this.mBoard)); s.CastsDone = e.CastsDone; s.JitterSeed = e.JitterSeed; s.CancelOnCasterDeath = e.Options.CancelOnCasterDeath;
+					s.JitterTicks = e.Options.JitterTicks; s.NextTick = Math.Max(0, e.NextTick - SpellSystem.GetCurrentTick(this.mBoard)); s.CastsDone = e.CastsDone; s.JitterSeed = e.JitterSeed; s.CancelOnCasterDeath = e.Options.CancelOnCasterDeath;
 					list.Add(s);
 				}
 				return list.ToArray();
@@ -424,7 +419,6 @@ namespace MagicEdition.Spells
 		public SpellCaster Caster;
 		public SpellAimPoint Aim;
 		public SpellTargetSelector Selector;
-		public int Level = 1;
 		public bool Valid { get { return this.Spell != null; } }
 	}
 
@@ -502,7 +496,7 @@ namespace MagicEdition.Spells
 				try { should = a.Policy.ShouldCast(ctx); if (should) plan = a.Policy.PlanCast(ctx); }
 				catch (Exception ex) { SpellLogger.Warn("Casting policy exception isolated: " + ex.Message); should = false; }
 				if (!should || plan == null || !plan.Valid) { if (a.Director != null) a.Director.AdjustForOutcome(false); continue; }
-				bool ok = SpellSystem.Cast(board, plan.Spell, plan.Caster ?? a.Caster, plan.Aim, plan.Selector, Math.Max(1, plan.Level));
+				bool ok = SpellSystem.Cast(board, plan.Spell, plan.Caster ?? a.Caster, plan.Aim, plan.Selector);
 				processed++;
 				if (ok) a.Casts++;
 				if (a.Director != null) a.Director.AdjustForOutcome(ok);

@@ -48,6 +48,8 @@ namespace MagicEdition.Gameplay
 			ModLevelEventApi.ProjectileHit += OnProjectileHit;
 			ModLevelEventApi.PlantProducedSun += OnPlantProducedSun;
 			ModLevelEventApi.PlantRemoved += OnPlantRemoved;
+			try { SpellFusion.Initialize(); ZombieSpellRollModule.Initialize(); } catch (Exception ex) { SpellLogger.Warn("fusion/roll init exception isolated: " + ex.Message); }
+			try { ZombieSpellStarRenderer.Initialize(); } catch (Exception ex) { SpellLogger.Warn("zombie spell star init exception isolated: " + ex.Message); }
 		}
 
 		public static void UnbindEvents()
@@ -75,6 +77,7 @@ namespace MagicEdition.Gameplay
 				ModLevelEventApi.ProjectileHit -= OnProjectileHit;
 				ModLevelEventApi.PlantProducedSun -= OnPlantProducedSun;
 				ModLevelEventApi.PlantRemoved -= OnPlantRemoved;
+				ZombieSpellStarRenderer.Shutdown();
 			}
 			catch { }
 		}
@@ -97,6 +100,7 @@ namespace MagicEdition.Gameplay
 			try { ModContentRegistry.UnregisterByOwner(id); } catch { }
 			try { ModGridItemApi.ClearGridItemsByOwner(id); } catch { }
 			try { ModCoinApi.ClearCoinsByOwner(id); } catch { }
+			try { SpellFusion.RemoveRecipesByOwner(id); } catch { }
 		}
 
 		private static void OnUpdateFrame(object sender, ModFrameEventArgs e)
@@ -122,6 +126,8 @@ namespace MagicEdition.Gameplay
 				SyncDeclarativeAutoCasts(board);
 				SpellSystem.Tick(board, e.FrameCount);
 				SpellBindings.Tick(board);
+				SpellFusion.Tick(board);
+				ZombieSpellRollModule.Tick(board);
 				SpellSystem.FlushDeferred(board);
 				MagicUI.UpdateGameChrome();
 				if (e.FrameCount > 0 && e.FrameCount % 120 == 0)
@@ -140,10 +146,13 @@ namespace MagicEdition.Gameplay
 			sObservedBoard = board;
 			try
 			{
+				ZombieSpellRollModule.Initialize();
 				SpellSystem.ClearBoard(board, false);
 				SpellAutoCastApi.ClearBoard(board);
 				ReactionRegistry.ClearBoard(board);
 				SpellBindings.ClearBoard(board);
+				SpellFusion.ClearBoard(board);
+				ZombieSpellRollModule.ClearBoard(board);
 				ResourceRegistry.ResetBoard(board);
 				MagicProfileStore.ApplyPersistentResources(board);
 				MagicUI.HandleLevelBoundary();
@@ -281,6 +290,8 @@ namespace MagicEdition.Gameplay
 			SpellAutoCastApi.ClearBoard(board);
 			ReactionRegistry.ClearBoard(board);
 			SpellBindings.ClearBoard(board);
+			SpellFusion.ClearBoard(board);
+			ZombieSpellRollModule.ClearBoard(board);
 			ResourceRegistry.ResetBoard(board);
 			MagicUI.HandleLevelBoundary();
 		}
@@ -434,7 +445,7 @@ namespace MagicEdition.Gameplay
 				ao["persistId"] = a.PersistId; ao["spellId"] = a.SpellId; ao["ownerId"] = a.OwnerId; ao["entityKind"] = a.EntityKind; ao["entitySaveId"] = a.EntitySaveId;
 				ao["entityDefinitionId"] = a.EntityDefinitionId; ao["entityGridX"] = a.EntityGridX; ao["entityGridY"] = a.EntityGridY;
 				ao["intervalTicks"] = a.IntervalTicks; ao["initialDelayTicks"] = a.InitialDelayTicks; ao["maxCasts"] = a.MaxCasts; ao["jitterTicks"] = a.JitterTicks;
-				ao["level"] = a.Level; ao["nextTick"] = a.NextTick; ao["castsDone"] = a.CastsDone; ao["jitterSeed"] = a.JitterSeed; ao["cancelOnCasterDeath"] = a.CancelOnCasterDeath;
+				ao["nextTick"] = a.NextTick; ao["castsDone"] = a.CastsDone; ao["jitterSeed"] = a.JitterSeed; ao["cancelOnCasterDeath"] = a.CancelOnCasterDeath;
 				autos.Add(ao);
 			}
 			root["autoCasts"] = autos;
@@ -445,7 +456,7 @@ namespace MagicEdition.Gameplay
 				bo["persistId"] = bs.PersistId; bo["spellId"] = bs.SpellId; bo["ownerId"] = bs.OwnerId; bo["entityKind"] = bs.EntityKind; bo["entitySaveId"] = bs.EntitySaveId;
 				bo["entityDefinitionId"] = bs.EntityDefinitionId; bo["entityGridX"] = bs.EntityGridX; bo["entityGridY"] = bs.EntityGridY;
 				bo["triggers"] = bs.Triggers; bo["intervalTicks"] = bs.IntervalTicks; bo["initialDelayTicks"] = bs.InitialDelayTicks; bo["jitterTicks"] = bs.JitterTicks; bo["maxCasts"] = bs.MaxCasts;
-				bo["cooldownTicks"] = bs.CooldownTicks; bo["conditionIntervalTicks"] = bs.ConditionIntervalTicks; bo["level"] = bs.Level; bo["removeOnTrigger"] = bs.RemoveOnTrigger;
+				bo["cooldownTicks"] = bs.CooldownTicks; bo["conditionIntervalTicks"] = bs.ConditionIntervalTicks; bo["removeOnTrigger"] = bs.RemoveOnTrigger;
 				bo["persistAcrossSave"] = bs.PersistAcrossSave; bo["customEventName"] = bs.CustomEventName; bo["conditionIds"] = new JArray(bs.ConditionIds.ToArray());
 				bo["castsDone"] = bs.CastsDone; bo["nextTickIn"] = bs.NextTickIn; bo["nextConditionIn"] = bs.NextConditionIn; bo["readyIn"] = bs.ReadyIn; bo["jitterSeed"] = bs.JitterSeed;
 				binds.Add(bo);
@@ -490,7 +501,6 @@ namespace MagicEdition.Gameplay
 			jo["definitionId"] = c.Definition != null ? c.Definition.Id : string.Empty;
 			jo["castRuntimeId"] = c.RuntimeId;
 			jo["state"] = (int)c.State;
-			jo["level"] = c.Level;
 			jo["binding"] = (int)c.Binding;
 			jo["aim"] = AimJson(c.Aim);
 			jo["remainingTicks"] = c.RemainingTicks;
@@ -580,7 +590,7 @@ namespace MagicEdition.Gameplay
 						SpellCastState state = (SpellCastState)((int?)co["state"] ?? 0);
 						if (state != SpellCastState.Charging && state != SpellCastState.Active && state != SpellCastState.Dormant) continue;
 						SpellCast c = new SpellCast();
-					c.RuntimeId = rt.NextId++; c.Definition = def; c.BoardObject = theBoard; c.State = state; c.Level = Math.Max(1, (int?)co["level"] ?? 1);
+					c.RuntimeId = rt.NextId++; c.Definition = def; c.BoardObject = theBoard; c.State = state;
 					c.Binding = (SpellBinding)((int?)co["binding"] ?? (int)(def.Lifecycle != null ? def.Lifecycle.Binding : SpellBinding.Location));
 						c.Aim = AimFromJson(co["aim"] as JObject);
 						c.RemainingTicks = (int?)co["remainingTicks"] ?? 0; c.TriggerCount = (int?)co["triggerCount"] ?? 0;
@@ -653,7 +663,7 @@ namespace MagicEdition.Gameplay
 							EntityGridX = (int?)bo["entityGridX"] ?? -1, EntityGridY = (int?)bo["entityGridY"] ?? -1, Triggers = (int?)bo["triggers"] ?? 0,
 							IntervalTicks = (int?)bo["intervalTicks"] ?? 0, InitialDelayTicks = (int?)bo["initialDelayTicks"] ?? -1, JitterTicks = (int?)bo["jitterTicks"] ?? 0,
 							MaxCasts = (int?)bo["maxCasts"] ?? 0, CooldownTicks = (int?)bo["cooldownTicks"] ?? 0, ConditionIntervalTicks = (int?)bo["conditionIntervalTicks"] ?? 20,
-							Level = (int?)bo["level"] ?? 1, RemoveOnTrigger = (bool?)bo["removeOnTrigger"] ?? false, PersistAcrossSave = (bool?)bo["persistAcrossSave"] ?? true,
+							RemoveOnTrigger = (bool?)bo["removeOnTrigger"] ?? false, PersistAcrossSave = (bool?)bo["persistAcrossSave"] ?? true,
 							CustomEventName = (string)bo["customEventName"] ?? string.Empty, CastsDone = (int?)bo["castsDone"] ?? 0, NextTickIn = (int?)bo["nextTickIn"] ?? -1,
 							NextConditionIn = (int?)bo["nextConditionIn"] ?? -1, ReadyIn = (int?)bo["readyIn"] ?? 0, JitterSeed = (int?)bo["jitterSeed"] ?? 0
 						};
@@ -678,7 +688,6 @@ namespace MagicEdition.Gameplay
 				c.RuntimeId = rt.NextId++;
 				c.BoardObject = board.BoardObject;
 				c.State = SpellCastState.Active;
-				c.Level = Math.Max(1, (int?)co["level"] ?? 1);
 				c.Aim = AimFromJson(co["aim"] as JObject);
 				c.StartedTick = rt.CurrentTick;
 				CopyCastVariables(co["variables"] as JObject, c);
@@ -800,7 +809,7 @@ namespace MagicEdition.Gameplay
 				PersistId = persistId, SpellId = def.Id, OwnerId = (string)o["ownerId"] ?? string.Empty, EntityKind = (int?)o["entityKind"] ?? 0, EntitySaveId = (int?)o["entitySaveId"] ?? -1,
 				EntityDefinitionId = (string)o["entityDefinitionId"] ?? string.Empty, EntityGridX = (int?)o["entityGridX"] ?? -1, EntityGridY = (int?)o["entityGridY"] ?? -1,
 				IntervalTicks = (int?)o["intervalTicks"] ?? 300, InitialDelayTicks = (int?)o["initialDelayTicks"] ?? 0, MaxCasts = (int?)o["maxCasts"] ?? 0, JitterTicks = (int?)o["jitterTicks"] ?? 0,
-				Level = (int?)o["level"] ?? 1, NextTick = (int?)o["nextTick"] ?? 0, CastsDone = (int?)o["castsDone"] ?? 0, JitterSeed = (int?)o["jitterSeed"] ?? 0, CancelOnCasterDeath = (bool?)o["cancelOnCasterDeath"] ?? true
+				NextTick = (int?)o["nextTick"] ?? 0, CastsDone = (int?)o["castsDone"] ?? 0, JitterSeed = (int?)o["jitterSeed"] ?? 0, CancelOnCasterDeath = (bool?)o["cancelOnCasterDeath"] ?? true
 			};
 			SpellTarget target = default(SpellTarget); AutoCastOptions options = null;
 			if (persistId.StartsWith(MagicContent.MageSunflowerPersistPrefix, StringComparison.OrdinalIgnoreCase))

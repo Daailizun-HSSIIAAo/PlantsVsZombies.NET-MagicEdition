@@ -132,22 +132,20 @@ namespace MagicEdition.Gameplay
 		/// <summary>当前棋盘是否被规则覆盖（覆盖后不再使用玩家存档的 BattleLoadout）。</summary>
 		public static bool HasRule(object board) { return ResolveRule(board) != null; }
 
-		/// <summary>本关当前可用的法术 Id 列表：有规则取规则集合，否则取玩家 BattleLoadout。</summary>
+		/// <summary>本关当前可用的法术 Id 列表（运行时视图）：有规则取规则集合，否则取玩家 BattleLoadout；随后执行「相邻合成」折算——相邻材料替换为产物且产物重复占据原材料槽位（列表长度不变，不修改存档原始选择）。</summary>
 		public static string[] GetAvailableSpellIds(object board)
 		{
 			MagicLevelLoadoutRule rule = ResolveRule(board);
-			if (rule != null) return rule.Spells.ToArray();
+			if (rule != null) return SpellFusion.BuildRuntimeLoadout(rule.Spells).ToArray();
 			MagicProfile p = MagicProfileStore.Current;
-			return p.BattleLoadout != null ? p.BattleLoadout.ToArray() : new string[0];
+			return p.BattleLoadout != null ? SpellFusion.BuildRuntimeLoadout(p.BattleLoadout).ToArray() : new string[0];
 		}
 
-		/// <summary>法术在本关是否可用（规则集合命中，或没有规则时在玩家 BattleLoadout 中）。</summary>
+		/// <summary>法术在本关是否可用（按运行时合成后的可用列表判断：材料被相邻合成替换后不再直接可用，产物因占槽而可用）。</summary>
 		public static bool IsAvailable(object board, SpellDefinition def)
 		{
 			if (def == null) return false;
-			MagicLevelLoadoutRule rule = ResolveRule(board);
-			if (rule != null) return rule.Contains(def.Id);
-			return MagicProfileStore.Current.IsInLoadout(def);
+			return GetAvailableSpellIds(board).Contains(def.Id, StringComparer.OrdinalIgnoreCase);
 		}
 		public static bool IsAvailable(object board, string spellId) { return IsAvailable(board, MagicSpellCatalog.Get(spellId)); }
 
