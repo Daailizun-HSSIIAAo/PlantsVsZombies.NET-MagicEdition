@@ -166,9 +166,10 @@ namespace MagicEdition.Gameplay
 				string[] required = { "fireball", "poison_mist", "ice_wall", "thorn_trap", "meteor", "summon_circle", "sun_rain", "blood_sacrifice", "curse", "lightning_chain", "spell_drain", "transmute", "purify" };
 				foreach (string id in required) Check("A03 sample present " + id, MagicSpellCatalog.Get("magic_edition:" + id) != null);
 				SpellDefinition[] all = MagicSpellCatalog.All();
-				Check("A04 visible spells=16 (2 hidden helpers)", all.Count(d => !d.HiddenFromBook) == 16);
-				Check("A05 effects/lifecycle/owner/data-driven", all.All(d => d.Effect != null && d.Lifecycle != null && d.OwnerId == MagicContent.Owner && d.IsDataDriven && !string.IsNullOrEmpty(d.SourceJson)));
-				Check("A06 visible names/descriptions localized", all.Where(d => !d.HiddenFromBook).All(d => !d.Name.StartsWith("spell.") && !d.Description.StartsWith("spell.") && d.Description.Length > 8));
+				SpellDefinition[] dataDriven = all.Where(d => d.IsDataDriven).ToArray();
+				Check("A04 visible spells=16 (2 hidden helpers)", dataDriven.Count(d => !d.HiddenFromBook) == 16);
+				Check("A05 effects/lifecycle/owner/data-driven", dataDriven.All(d => d.Effect != null && d.Lifecycle != null && d.OwnerId == MagicContent.Owner && d.IsDataDriven && !string.IsNullOrEmpty(d.SourceJson)));
+				Check("A06 visible names/descriptions localized", dataDriven.Where(d => !d.HiddenFromBook).All(d => !d.Name.StartsWith("spell.") && !d.Description.StartsWith("spell.") && d.Description.Length > 8));
 				Check("A07 spell level/upgrade fields removed (no MaxLevel/AutoCastLevel/SpellCast.Level; formula level var unbound)", typeof(SpellDefinition).GetField("MaxLevel") == null && typeof(SpellDefinition).GetField("AutoCastLevel") == null && typeof(SpellDefinition).GetProperty("UpgradeAttributeIds") == null && typeof(SpellCast).GetField("Level") == null && SpellFormula.Evaluate("2 * level", new SpellFormulaContext()) == 0f);
 				Check("A08 statuses/reactions/custom content registered", ModStatusRegistry.GetStatusDefinition("magic_edition:burn") != null && ModStatusRegistry.GetStatusDefinition("magic_edition:cursed") != null && ReactionRegistry.GetRules().Length >= 3 && ExampleFixtures.MageSunflowerSeedType >= 100 && ModGridItemApi.GetGridItemDefinition("magic_edition:ice_wall") != null && ModGridItemApi.GetGridItemDefinition("magic_edition:portal_tombstone") != null && ModCoinApi.GetCoinDefinition("magic_edition:sun_drop") != null && ModContentRegistry.GetZombieArchetypeId("magic_edition:summoned_zombie") > 0);
 				SpellDefinition fb = MagicSpellCatalog.Get("magic_edition:fireball");

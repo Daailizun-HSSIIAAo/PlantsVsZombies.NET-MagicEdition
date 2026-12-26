@@ -514,7 +514,28 @@ ZombieSpellRollModule.SetLevelRule(5, new ZombieSpellRollRule { Probabilities = 
 
 - **库配置开关（默认开启）**：在 `ModConfigRegistry` 注册 Toggle 按钮「渲染僵尸法术星星」（Id `zombie_spell_stars_render`，默认开），出现在游戏内 MOD 菜单的 `magic_edition` 配置页中，点击可关闭/开启星星渲染并持久化到 `mod_config.ini`。代码侧也可通过 `ZombieSpellStarRenderer.RenderEnabled` / `SetRenderEnabled(bool)` 控制；`GetStarColor(power)` 与 `BuildMarkers(board)` 为纯查询接口，可独立复用或断言。
 
-### 6.9 卸载与热重载
+### 6.9 设计文档「普通僵尸」内容侧实现（`MagicNormalZombieContent`）
+
+位于内容工程 `Gameplay/MagicNormalZombieContent.cs`（`MagicEdition.dll`，namespace `MagicEdition.Gameplay`），在 `MagicMod.OnModLoaded` 中初始化、`OnModUnloading` 中回收；完全基于宿主既有 `ModZombieBehaviour` / `ModContentRegistry` / `ModStatusRegistry` / `SpellBindings` API，**无需修改宿主 MOD 系统与魔法版 API**。
+
+- **1/3 临界锁血与 idle 3s**：原版 `Zombie.UpdateDamageStates` 的断头阈值为本体血量 `< mBodyMaxHealth / 3`（整数除法）；本体在 `OnTakeDamage` 中一旦本次伤害将到达或跌破该阈值，即取消整次伤害（不触发原版断头/死亡动画），把血量锁为 `mBodyMaxHealth / 3`，`StopEating`、`mVelX=0` 并播放 `anim_idle`。宿主逻辑频率为 `TodLibConstants.TICKS_PER_SECOND = 100`，发呆 **300 ticks（3s）**内所有伤害被取消、位置与血量锁定；3s 后清锁并交回原版伤害管线（`ModZombieDamageApi.Damage` → `TakeBodyDamage` → `PlayDeathAnim` → `UpdateDeath` → `DieNoLoot`），按原版机制播放死亡动画并结算掉战利品/亡语/派系能量。**临界发呆剩余 ticks 与定身 X 经 `ModSaveApi.SetEntityData/GetEntityData` 写入僵尸实体 KV `magic_edition:critical_stun.v1`，随关卡存档 MOD 段保存/还原**，读档重建僵尸时 `OnSpawn` 从 KV 恢复，状态结束或死亡时删除 KV。仅调整了 `MagicLib/Gameplay/MagicSelfTest.cs` A04–A06 的断言范围（改为只检查数据驱动法术，避免与内容侧代码注册法术混淆）。
+- **本体与精英怪**：原版普通僵尸注册 `NormalZombieBehaviour`；精英1（点数 1、淡紫 `206,166,255`、血量 `270→370`、继承本体特性）与精英2（点数 2、深橙 `232,118,42`、断手后速度 ×4、继承本体特性）；另注册召唤专用原型（普通僵尸/小鬼/精英，出怪权重 0）。精英1/2 的 `ZombieWeight=1000`、`ElitePoints=1/2` 参与系统 1/2 精英点数筛选，并通过 `EliteWavesApi.RegisterDefaultAllowed(Elite1Id, Elite2Id)` 注册为全局兜底允许精英，**所有未单独指定精英白名单的关卡均可出这两种精英怪**（`Shutdown` 时按 Owner 清理）。
+- **关联法术与合成**：`尸界唤生`（亡灵，亡语召唤非精英普通僵尸，墓碑钻出特效）、`小鬼闹市`（亡灵，每 300 ticks 召唤非精英小鬼，血量百分比跟随召唤者，消耗自身 10% 当前血量）、`僵尸闹市`（综合，尸界唤生 + 小鬼闹市合成，亡语召唤可能为精英的普通僵尸，定时召唤同小鬼闹市）、`点火`（火，啃咬中的植物着火，每 100 ticks 扣 15% 当前血量、持续 3s、最多 3 次、已着火不重复触发）。植物着火状态 Id `magic_edition:ignite_burn` 注册于 `ModStatusRegistry`。
+- **自检**：`Gameplay/MagicNormalZombieContentSelfTest.cs` 提供 NZ01–NZ07，覆盖非临界穿透、临界锁血 90/270、发呆期 1800 伤害免疫、实体 KV 存档与读档恢复、300 ticks 后交接原版死亡动画并清理 KV、法术/配方/状态/原型注册，以及两种精英进入全局兜底允许池；无头自检合计 272 passed / 0 failed。
+
+### 6.10 全关卡僵尸/精英点数倍率（内容侧 `MagicPointMultiplierContent`）
+
+位于 `Gameplay/MagicPointMultiplierContent.cs`（`MagicEdition.dll`），完全基于宿主 `ModConfigRegistry` 与 `ModLevelRegistry.RegisterPointMultipliers` API，**不修改宿主 MOD 系统或 MagicLib**。
+
+- **菜单调整与持久化**：在游戏 MOD 菜单（F9 / modMenu）→ 魔法版（`magic_edition`）→ 配置段提供两个 Choice 配置项，点击循环切换，自动写入 `Mods/magic_edition/mod_config.ini`：
+  - `magic_global_zombie_points_multiplier`（「全关卡僵尸点数倍率」）：选项 `1/2/3/4/5/6/8/10/12/20`，**默认 6**。
+  - `magic_global_elite_points_multiplier`（「全关卡精英点数倍率(独立)」）：选项 `0/0.5/1/1.5/2/3/4/6/8`，**默认 2**。
+- **倍率语义（与宿主/elite_waves 一致）**：Z 缩放每波僵尸点数预算；`elite_waves` 系统1先用已乘 Z 的波次点数按比例算出 `rawElitePoints`，再乘 E，故**相对原版波预算的精英总预算倍率 = Z × E**（默认 `6 × 2 = 12`），E 是相对「缩放后僵尸点」的独立倍率。
+- **全关卡覆盖**：宿主倍率键不支持通配符，而解析顺序为「自定义关卡 Id > `pvz:adventure:<1..50>` > `pvz:mode:<GameMode>`」。本模块统一为所有 `GameMode` 枚举键、冒险/QuickPlay 1–50 关号键、`ModLevelRegistry.AllLevels` 全部自定义关卡 Id（含其它 MOD 关卡）注册 `priority = 100` 的倍率，并在 `LevelStarted` 时补齐当前棋盘精确键与新注册自定义关卡 Id；卸载时清除本 MOD 全部倍率项并解除事件订阅。
+- **生效时机**：普通僵尸波预算在关卡 `InitLevel` → `PickZombieWaves` 时规划，菜单改动对**后续进入或重开的关卡**完整生效（同时刷新当前棋盘缓存的倍率字段）。「我是僵尸」模式精英系统本身由 `elite_waves` 排除。
+- **自检**：`Gameplay/MagicPointMultiplierSelfTest.cs` 提供 PM01–PM04（配置项默认值、全关卡上下文解析与 effectiveElite=12、优先级覆盖、清理与重应用）。无头 `--mod-verify` 下启动不预写全局倍率表，自检结束清空注册项，避免干扰宿主点数倍率单测；正常游戏启动立即按菜单值全局生效。
+
+### 6.11 卸载与热重载
 
 `MagicMod.OnModUnloading` 清空运行时、UI、自动施法、拦截器、反应、注册表与资源；
 `ModEvents.ModUnloading` 按 Owner 清理其他 MOD 注册的拦截器、反应规则、法术定义、

@@ -32,6 +32,8 @@ namespace MagicEdition
 			}
 			MagicContent.Initialize(dir);
 			MagicSchools.RegisterAll();
+			MagicNormalZombieContent.Initialize();
+			MagicPointMultiplierContent.Initialize(!verify);
 			// 读取/初始化进度（真实存档位于 userdata；verify 使用临时隔离路径，不污染玩家）。
 			MagicProfileStore.Reload();
 			MagicGameplay.BindEvents();
@@ -46,6 +48,8 @@ namespace MagicEdition
 			else
 			{
 				MagicFactionEnergySelfTest.Register();
+				MagicNormalZombieContentSelfTest.Register();
+				MagicPointMultiplierSelfTest.Register();
 				MagicSelfTest.RunAndWrite(dir);
 			}
 		}
@@ -106,6 +110,8 @@ namespace MagicEdition
 			try { MagicProfileStore.Save(); } catch { }
 			try { MagicFactionEnergy.Shutdown(); } catch { }
 			MagicGameplay.UnbindEvents();
+			try { MagicPointMultiplierContent.Shutdown(); } catch { }
+			try { MagicNormalZombieContent.Shutdown(); } catch { }
 			SpellFusion.Shutdown();
 			ZombieSpellRollModule.Shutdown();
 			MagicUI.Shutdown();
