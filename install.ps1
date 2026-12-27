@@ -139,7 +139,7 @@ if (-not (Test-Path -LiteralPath $refsDll) -or
     Write-Host "Prepared compile reference -> $refsDll"
 }
 
-dotnet build (Join-Path $here 'MagicEdition.sln') -c Release -v q -m:1 -p:UseSharedCompilation=false
+dotnet build (Join-Path $here 'PlantsVsZombies.NET-MagicEdition.sln') -c Release -v q -m:1 -p:UseSharedCompilation=false
 if ($LASTEXITCODE -ne 0) { throw 'MagicEdition build failed' }
 $out = Join-Path $here 'bin\Release'
 foreach ($t in $targets) {

@@ -15,7 +15,7 @@ $script:checks = 0
 
 # Keep the mock in this script's scope, visible only to the copied installer.
 function dotnet {
-    if ($args[0] -ne 'build' -or $args[1] -ne (Join-Path $source 'MagicEdition.sln')) {
+    if ($args[0] -ne 'build' -or $args[1] -ne (Join-Path $source 'PlantsVsZombies.NET-MagicEdition.sln')) {
         throw 'Unexpected invocation of dotnet'
     }
     Set-Variable -Name LASTEXITCODE -Value 0 -Scope 1

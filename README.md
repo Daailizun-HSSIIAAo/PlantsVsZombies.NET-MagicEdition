@@ -145,7 +145,7 @@ cd 'D:\PlantsVsZombies.NET\DotNETPvZ_DX_PC\bin\Release\net10.0-windows'
 
 ```text
 <仓库根目录>/
-├─ mod.json / MagicEdition.sln / LICENSE / .gitignore / .gitattributes
+├─ mod.json / PlantsVsZombies.NET-MagicEdition.csproj / PlantsVsZombies.NET-MagicEdition.sln / LICENSE / .gitignore / .gitattributes
 ├─ install.ps1                 构建与部署（-GameRoot 指定宿主）
 ├─ refs/                       本机编译引用 LAWN.dll（自动准备，不提交）
 ├─ spells.json                 改版核心数据入口（当前 spells: []）
