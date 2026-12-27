@@ -20,6 +20,14 @@ namespace MagicEdition.Gameplay
 			list.Add(cost); return list;
 		}
 
+		private static string CostText(int fallback, string formula)
+		{
+			if (string.IsNullOrWhiteSpace(formula)) return fallback.ToString();
+			// 图鉴没有施法上下文。只求常量表达式，绝不为渲染消耗随机数。
+			if (!SpellFormula.TryEvaluate(formula, new SpellFormulaContext { ConstantsOnly = true }, out float amount)) return "动态";
+			return ((int)Math.Clamp(Math.Floor(amount + 0.0001f), 0d, int.MaxValue)).ToString();
+		}
+
 		public static string CostShort(SpellDefinition def)
 		{
 			List<SpellCost> parts = Flatten(def != null ? def.Cost : null);
@@ -27,8 +35,8 @@ namespace MagicEdition.Gameplay
 			List<string> s = new List<string>();
 			foreach (SpellCost c in parts)
 			{
-				if (c is SunCost sc) s.Add("阳" + sc.Amount);
-				else if (c is EnergyCost ec) { ModResourceDefinition rd = ResourceRegistry.Get(ec.ResourceId); s.Add((rd != null && rd.Id.EndsWith(":mana") ? "魔" : (rd != null ? rd.Name : ec.ResourceId)) + ec.Amount); }
+				if (c is SunCost sc) s.Add("阳" + CostText(sc.Amount, sc.Formula));
+				else if (c is EnergyCost ec) { ModResourceDefinition rd = ResourceRegistry.Get(ec.ResourceId); s.Add((rd != null && rd.Id.EndsWith(":mana") ? "魔" : (rd != null ? rd.Name : ec.ResourceId)) + CostText(ec.Amount, ec.Formula)); }
 				else if (c is HealthCost hc) s.Add(hc.Flat > 0 ? "命" + hc.Flat : "命" + (int)Math.Round(hc.Percent * 100) + "%");
 				else if (c is ChargeCost cc) s.Add("充" + cc.Amount);
 				else if (c is CooldownCost cdc) s.Add("冷" + cdc.Ticks);
@@ -44,8 +52,8 @@ namespace MagicEdition.Gameplay
 			List<string> s = new List<string>();
 			foreach (SpellCost c in parts)
 			{
-				if (c is SunCost sc) s.Add("阳光 " + sc.Amount);
-				else if (c is EnergyCost ec) { ModResourceDefinition rd = ResourceRegistry.Get(ec.ResourceId); s.Add((rd != null ? rd.Name : ec.ResourceId) + " " + ec.Amount); }
+				if (c is SunCost sc) s.Add("阳光 " + CostText(sc.Amount, sc.Formula));
+				else if (c is EnergyCost ec) { ModResourceDefinition rd = ResourceRegistry.Get(ec.ResourceId); s.Add((rd != null ? rd.Name : ec.ResourceId) + " " + CostText(ec.Amount, ec.Formula)); }
 				else if (c is HealthCost hc) s.Add(hc.Flat > 0 ? "生命 " + hc.Flat : "生命 " + (int)Math.Round(hc.Percent * 100) + "%");
 				else if (c is ChargeCost cc) s.Add("充能 " + cc.Amount);
 				else if (c is CooldownCost cdc) s.Add("冷却 " + cdc.Ticks + " tick");
@@ -83,7 +91,7 @@ namespace MagicEdition.Gameplay
 			if (cd > 0) return "冷却中 " + FormatSeconds(cd) + "s";
 			if (def.ChargeBankMax > 0)
 			{
-				int cur = SpellSystem.GetCharges(board.BoardObject, def.Id), max = SpellSystem.GetMaxCharges(board.BoardObject, def.Id);
+				int cur = SpellSystem.GetAvailableCharges(board.BoardObject, def), max = SpellSystem.GetMaxCharges(board.BoardObject, def.Id);
 				if (max <= 0) max = def.ChargeBankMax;
 				if (cur <= 0) return "充能耗尽";
 				return "充能 " + cur + "/" + max;
@@ -124,7 +132,7 @@ namespace MagicEdition.Gameplay
 			if (requireEquipped && !MagicLevelLoadout.IsAvailable(board.BoardObject, def)) return "本关未带入该法术";
 			if (SpellSystem.GetCooldownRemainingFor(board.BoardObject, def) > 0) return "冷却中";
 			if ((def.Targeting == SpellTargetingMode.Point || def.Targeting == SpellTargetingMode.PointAndEntity) && (!aim.Valid || !board.InBounds(aim.Row, aim.Col))) return "需要选择有效的棋盘落点";
-			if (def.ChargeBankMax > 0 && SpellSystem.GetCharges(board.BoardObject, def.Id) <= 0) return "充能耗尽";
+			if (def.ChargeBankMax > 0 && SpellSystem.GetAvailableCharges(board.BoardObject, def) <= 0) return "充能耗尽";
 			return CostBlockReason(def, board, caster);
 		}
 
@@ -135,27 +143,36 @@ namespace MagicEdition.Gameplay
 			List<SpellCost> parts = Flatten(def.Cost);
 			if (parts.Count == 0) return string.Empty;
 			SpellCast probe = new SpellCast { Definition = def, BoardObject = board.BoardObject };
+			if (caster != null) probe.Casters.Add(caster);
 			long sunCost = 0;
+			long healthCost = 0;
+			var energy = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
 			foreach (SpellCost c in parts)
 			{
-				if (c is SunCost sc) sunCost += Math.Max(0, sc.ResolveAmount(probe));
+				// 随机费用在真实施法建立后才抽取，预检不使用虚拟的种子拒绝玩家。
+				if (c is SunCost sc && !CostMath.Randomized(sc.Formula)) sunCost += sc.ResolveAmount(probe);
 				else if (c is EnergyCost ec)
 				{
-					int need = Math.Max(0, ec.ResolveAmount(probe));
-					if (!ResourceRegistry.CanAfford(board.BoardObject, ec.ResourceId, need))
+					if (CostMath.Randomized(ec.Formula)) continue;
+					string id = ResourceRegistry.Get(ec.ResourceId)?.Id ?? ec.ResourceId ?? string.Empty;
+					energy.TryGetValue(id, out long total);
+					long need = energy[id] = total + ec.ResolveAmount(probe);
+					if (need > int.MaxValue || !ResourceRegistry.CanAfford(board.BoardObject, ec.ResourceId, (int)need))
 					{
 						ModResourceDefinition rd = ResourceRegistry.Get(ec.ResourceId);
 						return "资源不足：" + (rd != null ? rd.Name : ec.ResourceId) + "（需要 " + need + "，当前 " + ResourceRegistry.Get(board.BoardObject, ec.ResourceId) + "）";
 					}
 				}
-				else if (c is ChargeCost cc) { if (SpellSystem.GetCharges(board.BoardObject, def.Id) < cc.Amount) return "充能不足"; }
+				else if (c is CooldownCost cd && !cd.CanAfford(board.BoardObject, probe)) return "冷却中";
+				else if (c is ChargeCost cc) { if (SpellSystem.GetAvailableCharges(board.BoardObject, def) < cc.Amount) return "充能不足"; }
 				else if (c is HealthCost hc)
 				{
 					SpellTarget ct = default(SpellTarget);
 					if (caster != null) foreach (SpellTarget t in caster.Entities) if (t.IsValid && t.CanDamage) { ct = t; break; }
 					if (!ct.IsValid) return "血魔法需要一个存活的释放者（植物）";
 					int cost = hc.Flat > 0 ? hc.Flat : (int)Math.Ceiling(ct.MaxHealth * hc.Percent);
-					if (ct.Health <= cost) return "生命不足，无法支付血魔法";
+					healthCost += cost;
+					if (ct.Health <= healthCost) return "生命不足，无法支付血魔法";
 				}
 			}
 			if (sunCost > 0 && board.Sun < sunCost) return "阳光不足（需要 " + sunCost + "，当前 " + board.Sun + "）";
@@ -174,9 +191,19 @@ namespace MagicEdition.Gameplay
 			if (!MagicLevelLoadout.IsAvailable(board.BoardObject, def)) return "本关未带入该法术";
 			int cd = SpellSystem.GetCooldownRemainingFor(board.BoardObject, def);
 			if (cd > 0) return "冷却中（还需 " + FormatSeconds(cd) + " 秒）";
-			if (def.ChargeBankMax > 0 && SpellSystem.GetCharges(board.BoardObject, def.Id) <= 0) return "充能耗尽";
-			SpellCaster caster = PickPlayerCaster(board, def, default(SpellAimPoint));
-			return CostBlockReason(def, board, caster);
+			if (def.ChargeBankMax > 0 && SpellSystem.GetAvailableCharges(board.BoardObject, def) <= 0) return "充能耗尽";
+			if (def.Targeting != SpellTargetingMode.None && Flatten(def.Cost).Any(c => c is HealthCost))
+			{
+				string reason = "血魔法需要一个存活的释放者（植物）";
+				foreach (var plant in board.GetPlants())
+				{
+					if (!plant.IsValid || !plant.CanDamage) continue;
+					reason = CostBlockReason(def, board, new EntityCaster { Target = plant, ExplicitFaction = SpellFaction.Plant });
+					if (string.IsNullOrEmpty(reason)) return string.Empty;
+				}
+				return reason;
+			}
+			return CostBlockReason(def, board, null);
 		}
 
 		public static bool CastAtHit(string defId, ModUIWorldPoint hit, bool fromHud)
@@ -186,6 +213,7 @@ namespace MagicEdition.Gameplay
 			SpellBoard board = new SpellBoard(ModDebugApi.CurrentBoard ?? MagicUI.TestBoardOverride);
 			if (!board.IsValid) { Report("当前不在对局中"); return false; }
 			SpellAimPoint aim = def.Targeting == SpellTargetingMode.None ? default(SpellAimPoint) : SpellAimPoint.FromHit(hit);
+			SpellTargetSelector selector = null;
 			if (def.Targeting != SpellTargetingMode.None)
 			{
 				int px = hit != null ? hit.X : 0, py = hit != null ? hit.Y : 0;
@@ -199,6 +227,9 @@ namespace MagicEdition.Gameplay
 				if (mode == SpellReleaseMode.Object && rc.HasTarget)
 				{
 					SpellTarget t = rc.Target; int tr = t.Row, tc = t.Col;
+					if (!t.IsValid) { Report("目标已失效"); return false; }
+					if (def.Query == null && (def.Targeting == SpellTargetingMode.Entity || def.Targeting == SpellTargetingMode.PointAndEntity))
+						selector = new SingleTargetSelector(t);
 					// 落点取目标视觉中心（按图像边界），而非对象锚点坐标。
 					int vcx = (int)Math.Round(t.VisualCenterX), vcy = (int)Math.Round(t.VisualCenterY);
 					if (t.Kind == SpellEntityKind.Zombie) tc = ModNativeWorldApi.PixelToGridX(board.BoardObject, vcx, vcy);
@@ -226,7 +257,7 @@ namespace MagicEdition.Gameplay
 				}
 			}
 			if (def.Targeting != SpellTargetingMode.None && (!aim.Valid || aim.Row < 0 || aim.Col < 0 || aim.Row >= board.Rows || aim.Col >= board.Columns)) { Report("落点不在棋盘内"); return false; }
-			return CastWithAim(def, board, aim, fromHud);
+			return CastWithAim(def, board, aim, fromHud, selector);
 		}
 
 		/// <summary>释放模式：点击法术按钮后自动选一个合理的落点/目标并直接施放（无需打开图鉴或确认）。</summary>
@@ -324,19 +355,15 @@ namespace MagicEdition.Gameplay
 			return CastWithAim(def, board, aim, requireEquipped);
 		}
 
-		private static bool CastWithAim(SpellDefinition def, SpellBoard board, SpellAimPoint aim, bool requireEquipped)
+		private static bool CastWithAim(SpellDefinition def, SpellBoard board, SpellAimPoint aim, bool requireEquipped, SpellTargetSelector selector = null)
 		{
 			SpellCaster caster = PickPlayerCaster(board, def, aim);
 			string reason = BlockReason(def, board, aim, caster, requireEquipped);
 			if (!string.IsNullOrEmpty(reason)) { Report(reason); return false; }
-			if (def.Targeting != SpellTargetingMode.None && def.Targeting != SpellTargetingMode.Point && def.Targeting != SpellTargetingMode.PointAndEntity) caster = PickPlayerCaster(board, def, aim);
-			// 无目标/纯位置法术没有可用植物释放者时也允许环境施法（但血魔法由 BlockReason 拦截）。
-			if (caster is NullCaster && (def.Targeting == SpellTargetingMode.None || def.Targeting == SpellTargetingMode.Point)) caster = new NullCaster();
-			bool ok = SpellSystem.Cast(board.BoardObject, def, caster, aim, null);
+			bool ok = SpellSystem.Cast(board.BoardObject, def, caster, aim, selector);
 			if (!ok)
 			{
 				string msg = "施法未生效（可能无目标、消耗不足或处于冷却）";
-				SpellCast[] active = SpellSystem.GetActiveCasts(board.BoardObject);
 				Report(msg);
 			}
 			return ok;

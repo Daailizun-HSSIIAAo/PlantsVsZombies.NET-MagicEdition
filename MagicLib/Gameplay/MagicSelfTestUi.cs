@@ -102,7 +102,7 @@ namespace MagicEdition.Gameplay
 				EntityQuery eq = new EntityQuery { Friendly = true, StatusId = "magic_edition:burn", MinStacks = 2 };
 				EntityQuery eq2 = SpellQuery.Parse(eq.ToJsonString()) as EntityQuery;
 				bool qRound = eq2 != null && eq2.Kind == null && eq2.Friendly == true && eq2.StatusId == "magic_edition:burn" && eq2.MinStacks == 2;
-				ModGridItem fakeItem = (ModGridItem)System.Runtime.Serialization.FormatterServices.GetUninitializedObject(typeof(ModGridItem));
+				ModGridItem fakeItem = (ModGridItem)System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(typeof(ModGridItem));
 				SpellTarget fakeGrid = new SpellTarget { Kind = SpellEntityKind.GridItem, GridItem = fakeItem };
 				bool gridType = new EntityQuery { Kind = SpellEntityKind.GridItem, GridItemType = 0 }.Matches(fakeGrid) && !new EntityQuery { GridItemType = 123 }.Matches(fakeGrid);
 				object qb = MagicSelfTest.NewBoard(100); MagicSelfTest.AddZombie(qb, 100, 1, 400, 200, 7001);
@@ -953,7 +953,7 @@ namespace MagicEdition.Gameplay
 					MagicSelfTest.Set(b, "mLevelComplete", true);
 					object appB = MagicSelfTest.Get(b, "mApp");
 					Type awardT = typeof(ModNativeWorldApi).Assembly.GetTypes().First(t => t.Name == "AwardScreen");
-					MagicSelfTest.Set(appB, "mAwardScreen", System.Runtime.Serialization.FormatterServices.GetUninitializedObject(awardT));
+					MagicSelfTest.Set(appB, "mAwardScreen", System.Runtime.CompilerServices.RuntimeHelpers.GetUninitializedObject(awardT));
 					MagicUI.UpdateGameChrome();
 					bool awardChromeHidden = !(bool)MagicSelfTest.Get(relW, "Visible") && !(bool)MagicSelfTest.Get(UiField("sChooserButton"), "Visible")
 						&& !(bool)MagicSelfTest.Get(UiField("sFx"), "Visible") && !(bool)MagicSelfTest.Get(UiField("sToast"), "Visible")

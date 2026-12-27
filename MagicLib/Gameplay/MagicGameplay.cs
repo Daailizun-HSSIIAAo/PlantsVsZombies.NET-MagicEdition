@@ -1,7 +1,12 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
+using System.Text;
 using Lawn.Modding;
 using MagicEdition.Spells;
 using Newtonsoft.Json.Linq;
@@ -14,14 +19,16 @@ namespace MagicEdition.Gameplay
 		public const string RuntimeSaveKey = "magic.runtime.v1";
 		public const int RuntimeSchemaVersion = 1;
 		private static bool sBound;
-		private static int sLastFrame;
+		private static int sRestoreClock;
 		private static object sObservedBoard;
+		private static object sReadyBoard;
+		private static IDisposable sBoardStep;
+		public static event Action<object> BoardExited;
 		private static readonly ConditionalWeakTable<object, object> sWinRewarded = new ConditionalWeakTable<object, object>();
-		private static readonly ConditionalWeakTable<object, object> sLoadRestored = new ConditionalWeakTable<object, object>();
 		public static int LastSnapshotBytes;
 		public static int SnapshotSaveCount, SnapshotLoadCount;
 		public static string LastSnapshotError = string.Empty;
-		public static void SetClockForTests(int frame) { sLastFrame = frame; }
+		public static void SetClockForTests(int frame) { sRestoreClock = frame; }
 		public static void SetObservedBoardForTests(object board) { sObservedBoard = board; }
 
 		// ================= 生命周期 =================
@@ -30,6 +37,7 @@ namespace MagicEdition.Gameplay
 			if (sBound) return;
 			sBound = true;
 			ModEvents.UpdateFrame += OnUpdateFrame;
+			sBoardStep = ModHooks.AddPostfix<ModUpdateGameObjectsArgs>(ModHookNames.UpdateGameObjects, OnBoardStep);
 			ModLevelEventApi.LevelStarted += OnLevelStarted;
 			ModLevelEventApi.LevelLoaded += OnLevelLoaded;
 			ModLevelEventApi.LevelWon += OnLevelWon;
@@ -41,6 +49,8 @@ namespace MagicEdition.Gameplay
 			ModZombieDamageApi.ZombieTakingDamage += OnZombieTakingDamage;
 			ModPlantDamageApi.PlantTakingDamage += OnPlantTakingDamage;
 			ModEvents.ModUnloading += OnAnyModUnloading;
+			ModEvents.ModsLoaded += OnModsLoaded;
+			ModEvents.ModReloaded += OnModReloaded;
 			ModLevelEventApi.ZombieDied += OnZombieDied;
 			ModLevelEventApi.PlantDied += OnPlantDied;
 			ModLevelEventApi.PlantAdded += OnPlantSpawned;
@@ -50,12 +60,37 @@ namespace MagicEdition.Gameplay
 			ModLevelEventApi.PlantRemoved += OnPlantRemoved;
 			try { SpellFusion.Initialize(); ZombieSpellRollModule.Initialize(); } catch (Exception ex) { SpellLogger.Warn("fusion/roll init exception isolated: " + ex.Message); }
 			try { ZombieSpellStarRenderer.Initialize(); } catch (Exception ex) { SpellLogger.Warn("zombie spell star init exception isolated: " + ex.Message); }
+			// 对局中热加载时，当前棋盘已经错过了 LevelStarted。
+			AttachCurrentGame(ModSceneQuery.CurrentBoard());
+		}
+
+		// 宿主没有提供公开的场景查询。暂停、模态窗口会阻止按钮交互，但不会结束对局。
+		private static readonly Type BoardType = typeof(ModSceneQuery).Assembly.GetType("Lawn.Board");
+		private static readonly FieldInfo BoardApp = BoardType?.GetField("mApp");
+		private static readonly FieldInfo BoardPaused = BoardType?.GetField("mPaused");
+		private static readonly FieldInfo GameScene = BoardApp?.FieldType.GetField("mGameScene");
+		private static readonly PropertyInfo BoardSettled = BoardType?.GetProperty("ModSettled", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+		private static bool IsPlaying(object board)
+		{
+			object app = BoardApp?.GetValue(board);
+			return app != null && GameScene?.GetValue(app)?.ToString() == "SCENE_PLAYING";
+		}
+
+		internal static void AttachCurrentGame(object board)
+		{
+			if (board == null || !IsPlaying(board) || BoardSettled?.GetValue(board) is true) return;
+			ObserveBoard(board);
+			MagicProfileStore.ApplyPersistentResources(board);
+			MarkBoardReady(board);
 		}
 
 		public static void UnbindEvents()
 		{
 			if (!sBound) return;
 			sBound = false;
+			sBoardStep?.Dispose();
+			sBoardStep = null;
+			sReadyBoard = sObservedBoard = null;
 			try
 			{
 				ModEvents.UpdateFrame -= OnUpdateFrame;
@@ -70,6 +105,8 @@ namespace MagicEdition.Gameplay
 				ModZombieDamageApi.ZombieTakingDamage -= OnZombieTakingDamage;
 				ModPlantDamageApi.PlantTakingDamage -= OnPlantTakingDamage;
 				ModEvents.ModUnloading -= OnAnyModUnloading;
+				ModEvents.ModsLoaded -= OnModsLoaded;
+				ModEvents.ModReloaded -= OnModReloaded;
 				ModLevelEventApi.ZombieDied -= OnZombieDied;
 				ModLevelEventApi.PlantDied -= OnPlantDied;
 				ModLevelEventApi.PlantAdded -= OnPlantSpawned;
@@ -82,11 +119,23 @@ namespace MagicEdition.Gameplay
 			catch { }
 		}
 
+		private static void OnModsLoaded(object sender, ModsLoadedEventArgs e) => ZombieSpellRollModule.Initialize();
+		private static void OnModReloaded(object sender, ModLifecycleEventArgs e)
+		{
+			// 失败回滚时宿主也可能已重新发布旧版。
+			if (string.Equals(e?.Mod?.Id, "elite_waves", StringComparison.OrdinalIgnoreCase))
+				ZombieSpellRollModule.Initialize();
+		}
+
 		/// <summary>第三方 MOD 卸载/热重载：按 Owner 清理其拦截器、反应规则、法术定义、自动施法代理与事件订阅（法术系统“归属自动清理”）。</summary>
-		private static void OnAnyModUnloading(object sender, ModLifecycleEventArgs e)
+		internal static void OnAnyModUnloading(object sender, ModLifecycleEventArgs e)
 		{
 			string id = e != null && e.Mod != null ? e.Mod.Id : null;
 			if (string.IsNullOrEmpty(id) || string.Equals(id, MagicContent.Owner, StringComparison.OrdinalIgnoreCase)) return;
+			if (string.Equals(id, "elite_waves", StringComparison.OrdinalIgnoreCase))
+				ZombieSpellRollModule.DetachEliteWaves();
+			try { ResourceRegistry.RemoveByOwner(id); } catch { }
+			try { ModStatusRegistry.UnregisterStatusesByOwner(id); } catch { }
 			try { SpellInterceptorPipeline.RemoveByOwner(id); } catch { }
 			try { ReactionRegistry.RemoveHandlersByOwner(id); } catch { }
 			try { MagicSpellCatalog.RemoveByOwner(id); } catch { }
@@ -101,60 +150,77 @@ namespace MagicEdition.Gameplay
 			try { ModGridItemApi.ClearGridItemsByOwner(id); } catch { }
 			try { ModCoinApi.ClearCoinsByOwner(id); } catch { }
 			try { SpellFusion.RemoveRecipesByOwner(id); } catch { }
+			try { ZombieSpellRollModule.RemoveByOwner(id); } catch { }
+		}
+
+		private static void ObserveBoard(object board)
+		{
+			object previous = sObservedBoard;
+			if (ReferenceEquals(previous, board)) return;
+			sObservedBoard = board;
+			if (previous == null) return;
+			// 直接退回主菜单或重开不一定会收到 LevelLost。
+			if (ReferenceEquals(previous, sReadyBoard))
+			{
+				SyncProfileIfReady(previous);
+				MagicProfileStore.Save();
+			}
+			ClearBoardRuntime(previous);
+		}
+
+		private static void MarkBoardReady(object board)
+		{
+			ResourceRegistry.Tick(board, SpellSystem.GetCurrentTick(board));
+			sReadyBoard = board;
+		}
+
+		public static void SyncProfileIfReady(object board)
+		{
+			if (board != null && ReferenceEquals(board, sReadyBoard)) MagicProfileStore.SyncPersistentResources(board);
 		}
 
 		private static void OnUpdateFrame(object sender, ModFrameEventArgs e)
 		{
-			sLastFrame = e.FrameCount;
-			object board = ModSceneQuery.CurrentBoard();
-			if (e.FrameCount % 120 == 0) MagicUI.Diag("frame=" + e.FrameCount + " board=" + (board != null) + " scene=" + ModDebugApi.CurrentBoard);
-			if (board == null)
-			{
-				// 关卡被销毁/返回主菜单时不会总是触发 LevelLost：棋盘消失后主动收尾，避免右下角按钮/选点叠层残留。
-				if (sObservedBoard != null)
-				{
-					sObservedBoard = null;
-					try { MagicUI.HandleLevelBoundary(); }
-					catch (Exception ex) { SpellLogger.Warn("board-exit cleanup exception isolated: " + ex.Message); }
-				}
-				return;
-			}
-			sObservedBoard = board;
+			ObserveBoard(ModSceneQuery.CurrentBoard());
+			if (sObservedBoard != null) MagicUI.UpdateGameChrome();
+		}
+
+		// 仅实体模拟实际完成一步后推进。选卡、暂停与 UI 刷新不累计战斗时间。
+		internal static void OnBoardStep(ModUpdateGameObjectsArgs step)
+		{
+			object board = step.Instance;
+			if (board == null || !ReferenceEquals(board, sReadyBoard) || step.Canceled || ModUIApi.IsGamePausedByUI ||
+				BoardPaused?.GetValue(board) is true || !IsPlaying(board)) return;
 			try
 			{
-				ResourceRegistry.Tick(board, e.FrameCount);
+				int now = SpellSystem.GetCurrentTick(board) + 1;
+				ResourceRegistry.Tick(board, now);
 				SyncDeclarativeAutoCasts(board);
-				SpellSystem.Tick(board, e.FrameCount);
+				SpellSystem.Tick(board, now);
 				SpellBindings.Tick(board);
 				SpellFusion.Tick(board);
 				ZombieSpellRollModule.Tick(board);
 				SpellSystem.FlushDeferred(board);
-				MagicUI.UpdateGameChrome();
-				if (e.FrameCount > 0 && e.FrameCount % 120 == 0)
+				if (now % 120 == 0 && ReferenceEquals(board, sReadyBoard))
 				{
-					MagicProfileStore.SyncPersistentResources(board);
+					SyncProfileIfReady(board);
 					MagicProfileStore.Save();
 				}
 			}
-			catch (Exception ex) { SpellLogger.Warn("OnUpdateFrame exception isolated: " + ex.Message); }
+			catch (Exception ex) { SpellLogger.Warn("OnBoardStep exception isolated: " + ex.Message); }
 		}
 
 		private static void OnLevelStarted(object sender, ModBoardEventArgs e)
 		{
 			object board = e != null ? e.Board : null;
 			if (board == null) return;
-			sObservedBoard = board;
+			ObserveBoard(board);
+			sReadyBoard = null;
 			try
 			{
 				ZombieSpellRollModule.Initialize();
-				SpellSystem.ClearBoard(board, false);
-				SpellAutoCastApi.ClearBoard(board);
-				ReactionRegistry.ClearBoard(board);
-				SpellBindings.ClearBoard(board);
-				SpellFusion.ClearBoard(board);
-				ZombieSpellRollModule.ClearBoard(board);
-				ResourceRegistry.ResetBoard(board);
-				MagicProfileStore.ApplyPersistentResources(board);
+				StartFresh(board);
+				MarkBoardReady(board);
 				MagicUI.HandleLevelBoundary();
 			}
 			catch (Exception ex) { SpellLogger.Warn("LevelStarted reset exception: " + ex.Message); }
@@ -164,20 +230,35 @@ namespace MagicEdition.Gameplay
 		{
 			object board = e != null ? e.Board : null;
 			if (board == null) return;
-			sObservedBoard = board;
+			ObserveBoard(board);
+			sReadyBoard = null;
 			try
 			{
-				string json = ModSaveApi.GetBoardData(board, RuntimeSaveKey);
+				LastSnapshotError = string.Empty;
+				string json = ReadRuntimeSnapshot(board);
 				if (!string.IsNullOrEmpty(json))
 				{
 					string err;
 					if (RestoreRuntimeSnapshot(board, json, out err)) SnapshotLoadCount++;
-					else { LastSnapshotError = err; SpellLogger.Warn("runtime snapshot restore failed, starting fresh: " + err); MagicProfileStore.ApplyPersistentResources(board); }
+					else { LastSnapshotError = err; SpellLogger.Warn("runtime snapshot restore failed, starting fresh: " + err); StartFresh(board); }
 				}
-				else MagicProfileStore.ApplyPersistentResources(board);
+				else StartFresh(board);
+				MarkBoardReady(board);
 				MagicUI.HandleLevelBoundary();
 			}
-			catch (Exception ex) { LastSnapshotError = ex.Message; SpellLogger.Warn("LevelLoaded restore exception isolated: " + ex.Message); try { MagicProfileStore.ApplyPersistentResources(board); } catch { } }
+			catch (Exception ex) { LastSnapshotError = ex.Message; SpellLogger.Warn("LevelLoaded restore exception isolated: " + ex.Message); try { StartFresh(board); MarkBoardReady(board); } catch { } }
+		}
+
+		// 原生僵尸掉落奖励前就派发 LevelWon，其中部分事件只代表完成一个阶段。
+		private static bool IsIntermediateWin(object board)
+		{
+			if (BoardType?.GetField("mModSettled", BindingFlags.Instance | BindingFlags.NonPublic)?.GetValue(board) is true) return false;
+			if (BoardType?.GetField("mLevelAwardSpawned")?.GetValue(board) is not true) return false;
+			object app = BoardApp?.GetValue(board);
+			return BoardType.GetMethod("IsSurvivalStageWithRepick")?.Invoke(board, null) is true ||
+				BoardType.GetMethod("IsLastStandStageWithRepick")?.Invoke(board, null) is true ||
+				(app?.GetType().GetMethod("IsScaryPotterLevel")?.Invoke(app, null) is true &&
+				 BoardType.GetMethod("IsFinalScaryPotterStage")?.Invoke(board, null) is false);
 		}
 
 		private static void OnLevelWon(object sender, ModBoardEventArgs e)
@@ -186,22 +267,18 @@ namespace MagicEdition.Gameplay
 			if (board == null) return;
 			try
 			{
-				object dummy;
-				if (!sWinRewarded.TryGetValue(board, out dummy))
-				{
-					sWinRewarded.Add(board, new object());
-					MagicProfileStore.SyncPersistentResources(board);
-					List<SpellDefinition> newlyUnlocked = MagicProfileStore.RecordWinWithUnlocks(e != null ? e.Level : 0);
-					MagicUI.EnqueueWinUnlocks(newlyUnlocked);
-					ClearBoardRuntime(board);
-				}
+				if (IsIntermediateWin(board) || sWinRewarded.TryGetValue(board, out _)) return;
+				sWinRewarded.Add(board, new object());
+				SyncProfileIfReady(board);
+				try { MagicUI.EnqueueWinUnlocks(MagicProfileStore.RecordWinWithUnlocks(e.Level)); }
+				finally { ClearBoardRuntime(board); }
 			}
 			catch (Exception ex) { SpellLogger.Warn("LevelWon reward exception: " + ex.Message); }
 		}
 
 		private static void OnLevelLost(object sender, ModBoardEventArgs e)
 		{
-			try { if (e != null) { MagicProfileStore.SyncPersistentResources(e.Board); MagicProfileStore.Save(); ClearBoardRuntime(e.Board); } } catch { }
+			try { if (e != null) { SyncProfileIfReady(e.Board); MagicProfileStore.Save(); ClearBoardRuntime(e.Board); } } catch { }
 			MagicUI.HandleLevelBoundary();
 		}
 
@@ -250,11 +327,11 @@ namespace MagicEdition.Gameplay
 			}
 		}
 
-		private static void InterruptCharging(System.Func<SpellCaster, bool> matchesCaster, string reason)
+		private static void InterruptCharging<T>(T damage, Func<T, SpellTarget, bool> matches)
 		{
 			object board = sObservedBoard ?? ModSceneQuery.CurrentBoard();
 			if (board == null) return;
-			SpellCast[] active = SpellSystem.GetActiveCasts(board);
+			SpellCast[] active = SpellSystem.SnapshotLiveCasts(board, requireCharging: true);
 			for (int i = 0; i < active.Length; i++)
 			{
 				SpellCast c = active[i];
@@ -264,21 +341,27 @@ namespace MagicEdition.Gameplay
 				{
 					SpellCaster cc = c.Casters[j];
 					if (cc == null) continue;
-					try { if (matchesCaster(cc)) { isCaster = true; break; } } catch { }
+					try
+					{
+						foreach (var target in cc.Entities)
+							if (matches(damage, target)) { isCaster = true; break; }
+					}
+					catch { }
+					if (isCaster) break;
 				}
-				if (isCaster) { try { SpellSystem.InterruptCast(board, c, reason); } catch { } }
+				if (isCaster) { try { SpellSystem.InterruptCast(board, c, "caster-damaged"); } catch { } }
 			}
 		}
 		private static void OnZombieTakingDamage(ModZombieDamageContext d)
 		{
 			if (d == null || d.Zombie == null) return;
-			InterruptCharging(c => { foreach (SpellTarget t in c.Entities) if (t.Kind == SpellEntityKind.Zombie && ReferenceEquals(t.Zombie.Zombie, d.Zombie)) return true; return false; }, "caster-damaged");
+			InterruptCharging(d, static (damage, t) => t.Kind == SpellEntityKind.Zombie && ReferenceEquals(t.Zombie.Zombie, damage.Zombie));
 			try { SpellBindings.NotifyZombieDamaged(ModSceneQuery.CurrentBoard(), d.Zombie, d); } catch { }
 		}
 		private static void OnPlantTakingDamage(ModPlantDamageContext d)
 		{
 			if (d == null || d.Plant == null) return;
-			InterruptCharging(c => { foreach (SpellTarget t in c.Entities) if (t.Kind == SpellEntityKind.Plant && ReferenceEquals(t.Plant.Plant, d.Plant)) return true; return false; }, "caster-damaged");
+			InterruptCharging(d, static (damage, t) => t.Kind == SpellEntityKind.Plant && ReferenceEquals(t.Plant.Plant, damage.Plant));
 			try { SpellBindings.NotifyPlantDamaged(ModSceneQuery.CurrentBoard(), d.Plant, d); } catch { }
 			try { if (d.Kind == ModPlantDamageKind.ZombieBite && ModSceneQuery.CurrentBoard() != null) SpellSystem.NotifyTrigger(ModSceneQuery.CurrentBoard(), "plant_eaten", d); } catch { }
 		}
@@ -286,6 +369,20 @@ namespace MagicEdition.Gameplay
 		public static void ClearBoardRuntime(object board)
 		{
 			if (board == null) return;
+			if (ReferenceEquals(board, sReadyBoard)) sReadyBoard = null;
+			try { BoardExited?.Invoke(board); } catch (Exception ex) { SpellLogger.Warn("BoardExited: " + ex.Message); }
+			ResetSimulation(board);
+			MagicUI.HandleLevelBoundary();
+		}
+
+		private static void StartFresh(object board)
+		{
+			ResetSimulation(board);
+			MagicProfileStore.ApplyPersistentResources(board);
+		}
+
+		private static void ResetSimulation(object board)
+		{
 			SpellSystem.ClearBoard(board, false);
 			SpellAutoCastApi.ClearBoard(board);
 			ReactionRegistry.ClearBoard(board);
@@ -293,7 +390,6 @@ namespace MagicEdition.Gameplay
 			SpellFusion.ClearBoard(board);
 			ZombieSpellRollModule.ClearBoard(board);
 			ResourceRegistry.ResetBoard(board);
-			MagicUI.HandleLevelBoundary();
 		}
 
 		// ================= 自动施法注册 =================
@@ -407,7 +503,7 @@ namespace MagicEdition.Gameplay
 		{
 			if (theBoard == null) return string.Empty;
 			SpellSystem.BoardRuntime rt = SpellSystem.GetRuntime(theBoard, false);
-			int now = rt != null ? rt.CurrentTick : sLastFrame;
+			int now = rt != null ? rt.CurrentTick : sRestoreClock;
 			JObject root = new JObject();
 			root["v"] = RuntimeSchemaVersion;
 			root["savedAtFrame"] = now;
@@ -438,6 +534,10 @@ namespace MagicEdition.Gameplay
 			JObject resources = new JObject();
 			foreach (KeyValuePair<string, int> kv in ResourceRegistry.Snapshot(theBoard)) resources[kv.Key] = kv.Value;
 			root["resources"] = resources;
+			JObject regen = new JObject();
+			foreach (var kv in ResourceRegistry.SnapshotRegen(theBoard)) if (kv.Value > 0) regen[kv.Key] = kv.Value;
+			if (regen.HasValues) root["resourceRegen"] = regen;
+			root["zombieSpellSlots"] = ZombieSpellRollModule.ExportSnapshots(theBoard);
 			JArray autos = new JArray();
 			foreach (AutoCastSnapshot a in SpellAutoCastApi.ExportSnapshots(theBoard))
 			{
@@ -458,6 +558,7 @@ namespace MagicEdition.Gameplay
 				bo["triggers"] = bs.Triggers; bo["intervalTicks"] = bs.IntervalTicks; bo["initialDelayTicks"] = bs.InitialDelayTicks; bo["jitterTicks"] = bs.JitterTicks; bo["maxCasts"] = bs.MaxCasts;
 				bo["cooldownTicks"] = bs.CooldownTicks; bo["conditionIntervalTicks"] = bs.ConditionIntervalTicks; bo["removeOnTrigger"] = bs.RemoveOnTrigger;
 				bo["persistAcrossSave"] = bs.PersistAcrossSave; bo["customEventName"] = bs.CustomEventName; bo["conditionIds"] = new JArray(bs.ConditionIds.ToArray());
+				bo["countActiveCasts"] = bs.CountActiveCasts;
 				bo["castsDone"] = bs.CastsDone; bo["nextTickIn"] = bs.NextTickIn; bo["nextConditionIn"] = bs.NextConditionIn; bo["readyIn"] = bs.ReadyIn; bo["jitterSeed"] = bs.JitterSeed;
 				binds.Add(bo);
 			}
@@ -513,6 +614,17 @@ namespace MagicEdition.Gameplay
 			jo["pendingApplyIn"] = c.PendingApplyAtTick >= 0 ? Math.Max(0, c.PendingApplyAtTick - now) : -1;
 			jo["channelPaidTicks"] = c.ChannelPaidTicks;
 			jo["paid"] = c.Paid; jo["refunded"] = c.Refunded;
+			if (c.Paid && !c.Refunded && c.PaidCost != null && !ReferenceEquals(c.PaidCost, c.Definition.Cost))
+				jo["paidCost"] = CostMath.SaveReceipt(c.PaidCost);
+			// RuntimeId 在重载时重排。只给仍拥有该槽的施法写标志，避免旧实例清除后一发的冷却。
+			var runtime = SpellSystem.GetRuntime(c.BoardObject, false);
+			if (runtime != null)
+			{
+				if (runtime.CooldownOwners.TryGetValue(c.Definition.Id, out long owner) && owner == c.RuntimeId)
+					jo["ownsCooldown"] = true;
+				if (runtime.CooldownOwners.TryGetValue("cost:" + c.Definition.Id, out owner) && owner == c.RuntimeId)
+					jo["ownsCostCooldown"] = true;
+			}
 			jo["projectileStarted"] = c.ProjectileStarted;
 			jo["px"] = c.ProjectileX; jo["py"] = c.ProjectileY; jo["vx"] = c.ProjectileVelocityX; jo["vy"] = c.ProjectileVelocityY;
 			JObject vars = new JObject();
@@ -527,19 +639,108 @@ namespace MagicEdition.Gameplay
 			return jo;
 		}
 
+		// 宿主按 UTF-8 计算配额。小快照保持旧格式，大快照最后写入带版本和完整性校验的分片清单。
+		private const int MaxValueBytes = 64 * 1024;
+		private const int MaxBoardBytes = 256 * 1024;
+		private const string ManifestPrefix = "magic-parts/1/";
+		private static string PartKey(int i) { return RuntimeSaveKey + ".part." + i.ToString(CultureInfo.InvariantCulture); }
+
+		private static string SnapshotDigest(byte[] bytes)
+		{
+			using (SHA256 sha = SHA256.Create()) return Convert.ToBase64String(sha.ComputeHash(bytes));
+		}
+
+		private static void ClearRuntimeSnapshot(object board)
+		{
+			ModSaveApi.RemoveBoardData(board, RuntimeSaveKey);
+			for (int i = 0; i < MaxBoardBytes / MaxValueBytes; i++) ModSaveApi.RemoveBoardData(board, PartKey(i));
+		}
+
+		internal static string ReadRuntimeSnapshot(object board)
+		{
+			string header = ModSaveApi.GetBoardData(board, RuntimeSaveKey);
+			if (string.IsNullOrEmpty(header)) return null;
+			if (Encoding.UTF8.GetByteCount(header) > MaxValueBytes) throw new InvalidDataException("runtime snapshot header exceeds 64 KiB");
+			if (!header.StartsWith(ManifestPrefix, StringComparison.Ordinal)) return header;
+			string[] fields = header.Substring(ManifestPrefix.Length).Split(new[] { ':' }, 3);
+			if (fields.Length != 3 || !int.TryParse(fields[0], NumberStyles.None, CultureInfo.InvariantCulture, out int count)
+				|| count < 2 || count > MaxBoardBytes / MaxValueBytes
+				|| !int.TryParse(fields[1], NumberStyles.None, CultureInfo.InvariantCulture, out int expectedBytes)
+				|| expectedBytes <= MaxValueBytes || expectedBytes > MaxBoardBytes)
+				throw new InvalidDataException("invalid runtime snapshot manifest");
+			var result = new StringBuilder(expectedBytes);
+			for (int i = 0; i < count; i++)
+			{
+				string chunk = ModSaveApi.GetBoardData(board, PartKey(i));
+				if (string.IsNullOrEmpty(chunk) || Encoding.UTF8.GetByteCount(chunk) > MaxValueBytes)
+					throw new InvalidDataException("missing or invalid runtime snapshot part " + i);
+				result.Append(chunk);
+			}
+			string json = result.ToString();
+			byte[] bytes = Encoding.UTF8.GetBytes(json);
+			if (bytes.Length != expectedBytes || !string.Equals(SnapshotDigest(bytes), fields[2], StringComparison.Ordinal))
+				throw new InvalidDataException("runtime snapshot checksum mismatch");
+			return json;
+		}
+
+		internal static void WriteRuntimeSnapshot(object board, string json)
+		{
+			// 不允许旧清单或旧单值与本次原版棋盘混用。写入失败时也不保留半份分片。
+			ClearRuntimeSnapshot(board);
+			if (string.IsNullOrEmpty(json)) throw new InvalidDataException("empty runtime snapshot");
+			int size = Encoding.UTF8.GetByteCount(json);
+			if (size > MaxBoardBytes) throw new InvalidDataException("runtime snapshot exceeds 256 KiB");
+			string header = json;
+			var parts = new List<string>();
+			if (size > MaxValueBytes)
+			{
+				byte[] bytes = Encoding.UTF8.GetBytes(json);
+				for (int pos = 0; pos < size;)
+				{
+					int end = Math.Min(pos + MaxValueBytes, size);
+					while (end < size && (bytes[end] & 0xc0) == 0x80) end--; // 不拆开多字节字符
+					parts.Add(Encoding.UTF8.GetString(bytes, pos, end - pos));
+					pos = end;
+				}
+				header = ManifestPrefix + parts.Count.ToString(CultureInfo.InvariantCulture) + ":" + size.ToString(CultureInfo.InvariantCulture) + ":" + SnapshotDigest(bytes);
+			}
+			int total = Encoding.UTF8.GetByteCount(RuntimeSaveKey) + Encoding.UTF8.GetByteCount(header);
+			foreach (string key in ModSaveApi.GetMyBoardKeys(board))
+				total += Encoding.UTF8.GetByteCount(key) + Encoding.UTF8.GetByteCount(ModSaveApi.GetBoardData(board, key) ?? string.Empty);
+			for (int i = 0; i < parts.Count; i++)
+				total += Encoding.UTF8.GetByteCount(PartKey(i)) + Encoding.UTF8.GetByteCount(parts[i]);
+			if (total > MaxBoardBytes) throw new InvalidDataException("runtime snapshot and other board data exceed 256 KiB owner limit");
+			try
+			{
+				for (int i = 0; i < parts.Count; i++)
+				{
+					ModSaveApi.SetBoardData(board, PartKey(i), parts[i]);
+					if (ModSaveApi.GetBoardData(board, PartKey(i)) != parts[i]) throw new IOException("runtime snapshot part rejected: " + i);
+				}
+				ModSaveApi.SetBoardData(board, RuntimeSaveKey, header);
+				if (ReadRuntimeSnapshot(board) != json) throw new IOException("runtime snapshot failed readback");
+			}
+			catch { ClearRuntimeSnapshot(board); throw; }
+		}
+
 		/// <summary>由 Board.SaveToFile Harmony 前缀调用：在 MOD 存档段写入前，把法术运行态同步到 ModSaveApi 的 Board KV。</summary>
 		public static void BeforeBoardSave(object theBoard)
 		{
 			if (theBoard == null) return;
 			try
 			{
-				string json = BuildRuntimeSnapshot(theBoard);
-				ModSaveApi.SetBoardData(theBoard, RuntimeSaveKey, string.IsNullOrEmpty(json) ? null : json);
-				MagicProfileStore.SyncPersistentResources(theBoard);
-				MagicProfileStore.Save();
+				WriteRuntimeSnapshot(theBoard, BuildRuntimeSnapshot(theBoard));
+				LastSnapshotError = string.Empty;
 				SnapshotSaveCount++;
 			}
-			catch (Exception ex) { LastSnapshotError = ex.Message; SpellLogger.Warn("BeforeBoardSave exception isolated: " + ex.Message); }
+			catch (Exception ex)
+			{
+				LastSnapshotError = ex.Message;
+				SpellLogger.Warn("BeforeBoardSave exception isolated: " + ex.Message);
+				ClearRuntimeSnapshot(theBoard);
+			}
+			SyncProfileIfReady(theBoard);
+			MagicProfileStore.Save();
 		}
 
 		public static bool RestoreRuntimeSnapshot(object theBoard, string json, out string error)
@@ -552,23 +753,21 @@ namespace MagicEdition.Gameplay
 				int v = (int?)root["v"] ?? 0;
 				if (v <= 0 || v > RuntimeSchemaVersion) { error = "unsupported runtime snapshot version " + v; return false; }
 				// 清理新读档棋盘的旧运行时，避免重复。
-				SpellSystem.ClearBoard(theBoard, false);
-				SpellAutoCastApi.ClearBoard(theBoard);
-				SpellBindings.ClearBoard(theBoard);
-				ReactionRegistry.ClearBoard(theBoard);
-				ResourceRegistry.ResetBoard(theBoard);
+				StartFresh(theBoard);
 				SpellSystem.BoardRuntime rt = SpellSystem.GetRuntime(theBoard, true);
-				int now = sLastFrame;
+				int now = sRestoreClock;
 				rt.CurrentTick = now;
+				ZombieSpellRollModule.RestoreSnapshots(theBoard, root["zombieSpellSlots"] as JArray);
 				SpellBoard board = new SpellBoard(theBoard);
 				// 资源
 				JObject resources = root["resources"] as JObject;
 				if (resources != null)
 				{
 					foreach (JProperty p in resources.Properties()) ResourceRegistry.RestoreValue(theBoard, p.Name, (int?)p.Value ?? 0);
-					MagicProfileStore.SyncPersistentResources(theBoard);
 				}
-				else MagicProfileStore.ApplyPersistentResources(theBoard);
+				if (root["resourceRegen"] is JObject regen)
+					foreach (JProperty p in regen.Properties()) ResourceRegistry.RestoreRegen(theBoard, p.Name, (int?)p.Value ?? 0);
+				ResourceRegistry.Tick(theBoard, now);
 				// 冷却/充能
 				JObject cds = root["cooldowns"] as JObject;
 				if (cds != null) foreach (JProperty p in cds.Properties()) { int left = (int?)p.Value ?? 0; if (left > 0) rt.Cooldowns[p.Name] = now + left; }
@@ -600,6 +799,7 @@ namespace MagicEdition.Gameplay
 						int nch = (int?)co["nextChannelIn"] ?? -1; c.NextChannelAtTick = nch >= 0 ? now + nch : -1;
 						int pa = (int?)co["pendingApplyIn"] ?? -1; c.PendingApplyAtTick = pa >= 0 ? now + pa : -1;
 						c.ChannelPaidTicks = (int?)co["channelPaidTicks"] ?? 0; c.Paid = (bool?)co["paid"] ?? true; c.Refunded = (bool?)co["refunded"] ?? false;
+						if (co["paidCost"] != null) c.PaidCost = CostMath.RestoreReceipt(co["paidCost"]);
 						c.ProjectileStarted = (bool?)co["projectileStarted"] ?? false;
 						c.ProjectileX = (float?)co["px"] ?? 0f; c.ProjectileY = (float?)co["py"] ?? 0f; c.ProjectileVelocityX = (float?)co["vx"] ?? 0f; c.ProjectileVelocityY = (float?)co["vy"] ?? 0f;
 						CopyCastVariables(co["variables"] as JObject, c);
@@ -611,12 +811,16 @@ namespace MagicEdition.Gameplay
 						if (needsTargets && c.Targets.Count == 0) { SpellLogger.Warn("restore cast skipped (targets gone): " + def.Id); continue; }
 						if (c.Binding == SpellBinding.Caster && c.Casters.Count == 0) { SpellLogger.Warn("restore cast skipped (caster gone): " + def.Id); continue; }
 						if (state == SpellCastState.Charging && c.Casters.Count == 0 && def.Id.EndsWith(":meteor", StringComparison.OrdinalIgnoreCase)) { SpellLogger.Warn("restore charging cast skipped (caster gone)"); continue; }
-						if (def.Id != null && def.Id.EndsWith(":curse", StringComparison.OrdinalIgnoreCase) && state == SpellCastState.Active)
+						if (state == SpellCastState.Active && c.PendingApplyAtTick < 0 && !c.ProjectileStarted)
 						{
-							// 状态型效果重建订阅（CurseEffect 幂等检测），不重复扣费/冷却、不再发事件。
-							try { def.Effect.Apply(SpellSystem.MakeContext(rt, c)); } catch (Exception ex) { SpellLogger.Warn("restore curse rearm exception: " + ex.Message); }
+							try { def.Effect?.OnRestore(SpellSystem.MakeContext(rt, c)); }
+							catch (Exception ex) { SpellLogger.Warn("restore effect " + def.Id + ": " + ex.Message); }
 						}
 						rt.Casts.Add(c);
+						if ((bool?)co["ownsCooldown"] == true && rt.Cooldowns.ContainsKey(def.Id))
+							rt.CooldownOwners[def.Id] = c.RuntimeId;
+						if ((bool?)co["ownsCostCooldown"] == true && rt.Cooldowns.ContainsKey("cost:" + def.Id))
+							rt.CooldownOwners["cost:" + def.Id] = c.RuntimeId;
 						long savedRid = (long?)co["castRuntimeId"] ?? 0;
 						if (savedRid != 0) restoredCastIds[savedRid] = c;
 						SpellLifecycle mlc = def.Lifecycle ?? new SpellLifecycle();
@@ -664,6 +868,7 @@ namespace MagicEdition.Gameplay
 							IntervalTicks = (int?)bo["intervalTicks"] ?? 0, InitialDelayTicks = (int?)bo["initialDelayTicks"] ?? -1, JitterTicks = (int?)bo["jitterTicks"] ?? 0,
 							MaxCasts = (int?)bo["maxCasts"] ?? 0, CooldownTicks = (int?)bo["cooldownTicks"] ?? 0, ConditionIntervalTicks = (int?)bo["conditionIntervalTicks"] ?? 20,
 							RemoveOnTrigger = (bool?)bo["removeOnTrigger"] ?? false, PersistAcrossSave = (bool?)bo["persistAcrossSave"] ?? true,
+							CountActiveCasts = (bool?)bo["countActiveCasts"] ?? true,
 							CustomEventName = (string)bo["customEventName"] ?? string.Empty, CastsDone = (int?)bo["castsDone"] ?? 0, NextTickIn = (int?)bo["nextTickIn"] ?? -1,
 							NextConditionIn = (int?)bo["nextConditionIn"] ?? -1, ReadyIn = (int?)bo["readyIn"] ?? 0, JitterSeed = (int?)bo["jitterSeed"] ?? 0
 						};
@@ -673,9 +878,11 @@ namespace MagicEdition.Gameplay
 					}
 					SpellBindings.RestoreSnapshots(theBoard, restoredBindings);
 				}
+				// 直到整份快照恢复成功才允许写回档案，避免后半段损坏时污染跨局资源。
+				MagicProfileStore.SyncPersistentResources(theBoard);
 				return true;
 			}
-			catch (Exception ex) { error = ex.Message; return false; }
+			catch (Exception ex) { error = ex.Message; StartFresh(theBoard); return false; }
 		}
 
 		/// <summary>孤儿延迟条目的内联施法快照：只重建效果实际读取的字段（目标/瞄准/变量/等级/棋盘）；不加回 rt.Casts、不参与 tick 推进。</summary>
@@ -720,11 +927,9 @@ namespace MagicEdition.Gameplay
 		internal static void SyncDeclarativeAutoCasts(object boardObject)
 		{
 			if (boardObject == null) return;
-			SpellDefinition[] defs = MagicSpellCatalog.All();
-			bool any = false; for (int i = 0; i < defs.Length; i++) if (defs[i] != null && defs[i].IsActive && defs[i].HasDeclarativeAutoCast && defs[i].EffectiveActivation == SpellActivationMode.Passive) { any = true; break; }
-			if (!any) return;
+			SpellDefinition[] defs = MagicSpellCatalog.ForDeclarativeAutoCast();
+			if (defs.Length == 0) return;
 			SpellBoard board = new SpellBoard(boardObject); if (!board.IsValid) return;
-			AutoCastInfo[] existing = SpellAutoCastApi.GetAll(boardObject);
 			for (int di = 0; di < defs.Length; di++)
 			{
 				SpellDefinition def = defs[di]; if (def == null || !def.IsActive || !def.HasDeclarativeAutoCast || def.EffectiveActivation != SpellActivationMode.Passive) continue;
@@ -732,9 +937,7 @@ namespace MagicEdition.Gameplay
 				for (int ti = 0; ti < targets.Length; ti++)
 				{
 					SpellTarget t = targets[ti]; if (!t.IsValid) continue;
-					string key = SpellAutoCastApi.EntityKey(t); bool already = false;
-					for (int ei = 0; ei < existing.Length; ei++) if (existing[ei].Definition == def && existing[ei].Entity.IsValid && SpellAutoCastApi.EntityKey(existing[ei].Entity) == key) { already = true; break; }
-					if (already) continue;
+					if (SpellAutoCastApi.HasRegistration(boardObject, t, def)) continue;
 					string persist = BuildDeclarativePersistId(def, t);
 					SpellAutoCastApi.RegisterDefinition(boardObject, t, def, persist);
 				}
@@ -792,12 +995,16 @@ namespace MagicEdition.Gameplay
 			for (int i = 0; i < candidates.Length; i++)
 			{
 				SpellTarget t = candidates[i]; if (!t.IsValid) continue;
-				object raw = null; try { if (t.Kind == SpellEntityKind.Plant) raw = t.Plant.Plant; else if (t.Kind == SpellEntityKind.Zombie) raw = t.Zombie.Zombie; else if (t.Kind == SpellEntityKind.Coin) raw = t.Coin; else if (t.Kind == SpellEntityKind.GridItem) raw = t.GridItem; else if (t.Kind == SpellEntityKind.Projectile) raw = t.Projectile.Projectile; } catch { }
-				int sid = -1; try { if (raw != null) sid = ModSaveApi.GetEntitySaveId(raw); } catch { }
-				if (snap.EntitySaveId >= 0 && sid == snap.EntitySaveId) return t;
-				if (t.Row == snap.EntityGridY && t.Col == snap.EntityGridX) return t;
+				if ((int)t.Kind != snap.EntityKind || SpellAutoCastApi.HasRegistration(board.BoardObject, t, def)) continue;
+				if (snap.EntitySaveId >= 0)
+				{
+					if (ModSaveApi.GetEntitySaveId(SpellBindings.RawOf(t)) == snap.EntitySaveId) return t;
+					continue;
+				}
+				if ((t.Kind == SpellEntityKind.GridItem || t.Kind == SpellEntityKind.Coin) &&
+					t.Row == snap.EntityGridY && t.Col == snap.EntityGridX) return t;
 			}
-			return candidates[0];
+			return default(SpellTarget);
 		}
 
 		private static void RestoreAutoCast(SpellBoard board, JObject o)
@@ -831,7 +1038,7 @@ namespace MagicEdition.Gameplay
 				options = SpellAutoCastApi.BuildDefinitionOptions(def, persistId, board.BoardObject);
 			}
 			if (!target.IsValid || options == null) return;
-			SpellAutoCastApi.Unregister(target);
+			// 棋盘在 RestoreRuntimeSnapshot 开头已清理。不要移除同一实体上刚恢复的其他法术。
 			SpellAutoCastApi.RestoreSnapshot(board.BoardObject, snap, target, def, options);
 		}
 	}

@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>netcoreapp3.1</TargetFramework>
+    <TargetFramework>net10.0</TargetFramework>
+    <LawnReference Condition="'$(LawnReference)' == ''">$(MSBuildThisFileDirectory)..\refs\LAWN.dll</LawnReference>
     <AssemblyName>MagicLib</AssemblyName>
     <RootNamespace>MagicEdition</RootNamespace>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
@@ -13,7 +14,7 @@
     <!-- 宿主程序集：由 install.ps1 从已安装的 PlantsVsZombies.NET 复制到 MagicEdition/refs/LAWN.dll。
          不随本仓库提交，也不复制到构建输出（运行时由宿主 LAWN.exe 提供）。 -->
     <Reference Include="LAWN">
-      <HintPath>..\refs\LAWN.dll</HintPath>
+      <HintPath>$(LawnReference)</HintPath>
       <Private>false</Private>
     </Reference>
     <PackageReference Include="Newtonsoft.Json" Version="13.0.1" ExcludeAssets="runtime" />

@@ -4,8 +4,9 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
-using System.Runtime.Serialization;
+using System.Runtime.CompilerServices;
 using System.Text;
+using HarmonyLib;
 using Lawn.Modding;
 using MagicEdition.Spells;
 using MagicEdition.Tests;
@@ -17,7 +18,7 @@ namespace MagicEdition.Gameplay
 	/// <summary>魔法版无头自检：数据/公式/查询/拦截器/四轴生命周期/反应/自动施法/存档快照/进度存档。</summary>
 	public static class MagicSelfTest
 	{
-		private static int sPass, sFail;
+		private static int sPass, sFail, sSkipped;
 		private static readonly List<string> sFailures = new List<string>();
 		private static readonly StringBuilder sLog = new StringBuilder();
 		private static Type sBoardT, sZombieT, sPlantT, sProjectileT, sAppT;
@@ -35,6 +36,11 @@ namespace MagicEdition.Gameplay
 		{
 			if (ok) sPass++;
 			else { sFail++; sFailures.Add(name); sLog.AppendLine("FAIL " + name); }
+		}
+		internal static void Skip(string name)
+		{
+			sSkipped++;
+			sLog.AppendLine("SKIP " + name);
 		}
 		public static void Section(string name, Action body)
 		{
@@ -70,14 +76,14 @@ namespace MagicEdition.Gameplay
 			if (p != null) return p.GetValue(o);
 			throw new MissingMemberException(o.GetType().Name, name);
 		}
-		private static object Native(string name) { return FormatterServices.GetUninitializedObject(Resolve(name)); }
+		private static object Native(string name) { return RuntimeHelpers.GetUninitializedObject(Resolve(name)); }
 		private static void InitTypes()
 		{
 			sBoardT = Resolve("Lawn.Board"); sZombieT = Resolve("Lawn.Zombie"); sPlantT = Resolve("Lawn.Plant"); sProjectileT = Resolve("Lawn.Projectile"); sAppT = Resolve("Lawn.LawnApp");
 		}
 		public static object NewBoard(int sun)
 		{
-			object b = FormatterServices.GetUninitializedObject(sBoardT);
+			object b = RuntimeHelpers.GetUninitializedObject(sBoardT);
 			// 与真实游戏一致：棋盘逻辑屏偏移 Board.mX=80（设计像素 -> 逻辑虚拟屏 800x480 的换算基准）。
 			// 测试坐标约定：逻辑屏(400,200) 对应设计像素(400,200)，保持既有断言数值可读；mY=40 仅用于此换算。
 			Set(b, "mX", 80); Set(b, "mY", 40); Set(b, "mWidth", 800); Set(b, "mHeight", 480);
@@ -98,13 +104,14 @@ namespace MagicEdition.Gameplay
 			Type rt = Resolve("Lawn.PlantRowType"); Array rows = Array.CreateInstance(rt, 6); object normal = Enum.ToObject(rt, 1);
 			for (int y = 0; y < 6; y++) rows.SetValue(normal, y);
 			Set(b, "mPlantRow", rows); Set(b, "mBackground", Enum.ToObject(Resolve("Lawn.BackgroundType"), 0));
-			object app = FormatterServices.GetUninitializedObject(sAppT); Set(b, "mApp", app);
+			object app = RuntimeHelpers.GetUninitializedObject(sAppT); Set(b, "mApp", app);
 			try { Set(app, "mBoard", b); } catch { }
 			return b;
 		}
 		public static object AddZombie(object board, int hp, int row, float x, float y, int saveId)
 		{
-			object z = FormatterServices.GetUninitializedObject(sZombieT);
+			object z = RuntimeHelpers.GetUninitializedObject(sZombieT);
+			sFixtureZombies?.Add(z, null);
 			Set(z, "mDead", false); Set(z, "mBodyHealth", hp); Set(z, "mBodyMaxHealth", hp); Set(z, "mRow", row); Set(z, "mPosX", x); Set(z, "mPosY", y); Set(z, "mVelX", 0f);
 			Set(z, "mZombieType", Enum.Parse(Resolve("Lawn.ZombieType"), "ZOMBIE_NORMAL")); Set(z, "mZombiePhase", Enum.Parse(Resolve("Lawn.ZombiePhase"), "PHASE_ZOMBIE_NORMAL"));
 			Set(z, "mHasHead", false); Set(z, "mHasArm", false); Set(z, "mChilledCounter", 0); Set(z, "mModZombieDefId", 0); Set(z, "mModProjectileType", -1);
@@ -113,14 +120,14 @@ namespace MagicEdition.Gameplay
 		}
 		internal static object AddPlant(object board, int hp, int row, int col, float x, float y, int saveId)
 		{
-			object p = FormatterServices.GetUninitializedObject(sPlantT);
+			object p = RuntimeHelpers.GetUninitializedObject(sPlantT);
 			Set(p, "mDead", false); Set(p, "mPlantHealth", hp); Set(p, "mPlantMaxHealth", hp); Set(p, "mRow", row); Set(p, "mPlantCol", col); Set(p, "mX", (int)x); Set(p, "mY", (int)y);
 			Set(p, "mSeedType", Enum.Parse(Resolve("Lawn.SeedType"), "SEED_SUNFLOWER")); Set(p, "mModFormIndex", 0); Set(p, "mModData", new Dictionary<string, Dictionary<string, string>>(StringComparer.Ordinal));
 			try { Set(p, "mBoard", board); } catch { } Set(p, "ModSaveId", saveId); ((IList)Get(board, "mPlants")).Add(p); return p;
 		}
 		internal static object AddProjectile(object board, int row, float x, float y, int saveId)
 		{
-			object pr = FormatterServices.GetUninitializedObject(sProjectileT);
+			object pr = RuntimeHelpers.GetUninitializedObject(sProjectileT);
 			Set(pr, "mDead", false); Set(pr, "mRow", row); Set(pr, "mPosX", x); Set(pr, "mPosY", y); Set(pr, "mProjectileType", Enum.Parse(Resolve("Lawn.ProjectileType"), "PROJECTILE_ZOMBIE_PEA"));
 			Set(pr, "mModData", new Dictionary<string, Dictionary<string, string>>(StringComparer.Ordinal)); try { Set(pr, "mBoard", board); } catch { } Set(pr, "ModSaveId", saveId); ((IList)Get(board, "mProjectiles")).Add(pr); return pr;
 		}
@@ -131,27 +138,104 @@ namespace MagicEdition.Gameplay
 		private static int CellX(object b, int col, int row) { return ModNativeWorldApi.GridToPixelX(b, col, row); }
 		private static int CellY(object b, int col, int row) { return ModNativeWorldApi.GridToPixelY(b, col, row); }
 
+		// 数值用例使用固定基础伤害。只对本次自检创建的僵尸隔离第三方 Prefix 的数值改写。
+		// 保留回调、取消、标记、原生结算与魔法自己的伤害事件。联动检查则走完整宿主管线。
+		private static Dictionary<object, int?> sFixtureZombies;
+		private static void CaptureDamage(object __instance, int __0)
+		{
+			if (sFixtureZombies?.ContainsKey(__instance) == true) sFixtureZombies[__instance] = __0;
+		}
+		private static void RestoreDamage(ModTakeDamageArgs args)
+		{
+			if (sFixtureZombies.TryGetValue(args.Zombie, out int? requested) && requested.HasValue)
+			{
+				args.Damage = requested.Value;
+				sFixtureZombies[args.Zombie] = null;
+			}
+		}
+
+		private static int HostDamage(bool spell)
+		{
+			object board = NewBoard(0);
+			object zombie = AddZombie(board, 1000, 1, 400, 200, 1);
+			try
+			{
+				if (spell)
+				{
+					var def = new SpellDefinition {
+						Id = "reaction:damage_probe", Targeting = SpellTargetingMode.Entity, Cost = new NoneCost(),
+						Query = new NearestQuery(1) { Of = EntityQuery.OfKind(SpellEntityKind.Zombie) },
+						Lifecycle = new SpellLifecycle { Mode = SpellLifecycleMode.Instant }, Effect = new DamageEffect(10)
+					};
+					if (!SpellSystem.Cast(board, def, null, Aim(400, 200))) throw new InvalidOperationException("damage probe failed");
+				}
+				else ModZombieDamageApi.Damage(zombie, 10, ModZombieDamageKind.Special);
+				return 1000 - HP(zombie);
+			}
+			finally { SpellSystem.ClearBoard(board); }
+		}
+
+		private static void RunSuites()
+		{
+			if (ModHooks.GetHandlerCount(ModHookNames.ZombieTakeDamage, true) == 0)
+			{
+				RunFixedDamageTests();
+				return;
+			}
+			int before = HostDamage(false);
+			var takeDamage = sZombieT.GetMethod("TakeDamage", new[] { typeof(int), typeof(uint) });
+			var scope = new Harmony("magic_edition.selftest.damage");
+			try
+			{
+				scope.Patch(takeDamage, prefix: new HarmonyMethod(typeof(MagicSelfTest), nameof(CaptureDamage)));
+				sFixtureZombies = new Dictionary<object, int?>();
+				sLog.AppendLine("Fixed-damage tests isolate external damage multipliers on fixture zombies only.");
+				using (ModHooks.AddPrefix<ModTakeDamageArgs>(ModHookNames.ZombieTakeDamage, RestoreDamage))
+					RunFixedDamageTests();
+			}
+			finally
+			{
+				sFixtureZombies = null;
+				scope.Unpatch(takeDamage, HarmonyPatchType.Prefix, scope.Id);
+			}
+			int after = HostDamage(false), spell = HostDamage(true);
+			sLog.AppendLine($"External damage integration (base 10): host before={before}, host after={after}, spell={spell}");
+			Check("external modifiers preserved for host and spells", before > 0 && before == after && spell == after);
+		}
+
+		private static void RunFixedDamageTests()
+		{
+			ContentTests(); FormulaStatResourceTests(); QueryTests(); CastInterceptorTests(); FireballReactionTests(); PoisonTests(); SummonTests(); TrapTests();
+			MeteorTests(); CurseTests(); ChainTests(); CoinWeatherTests(); ObstacleTests(); ChargedTests(); AutoCastPolicyTests();
+			MagicSelfTestUi.CodeSpellTests(); MagicSelfTestUi.AuditTests(); MagicSelfTestUi.GoalRoundTests(); MagicSelfTestUi.BindingTests();
+			MagicSelfTestUi.ProfileTests(); MagicFusionRollSelfTest.Run(); SnapshotTests(); PendingQueueTests(); ModConfigAndRenderOrderTests();
+			MagicSelfTestUi.UITests();
+			ZombieStarRenderTests();
+			Section("profile regression", MagicProfileRegressionTests.Run);
+			Section("cast regression", MagicCastRegressionTests.Run);
+			Section("board and scheduling regression", MagicRuntimeRegressionTests.Run);
+			Section("cross-module regression", MagicIntegrationRegressionTests.Run);
+		}
+
 		public static bool RunAndWrite(string directory)
 		{
-			sPass = 0; sFail = 0; sFailures.Clear(); sLog.Clear();
+			sPass = 0; sFail = 0; sSkipped = 0; sFailures.Clear(); sLog.Clear();
 			try
 			{
 				InitTypes();
 				MagicEdition.Tests.ExampleFixtures.Register();
 				MagicProfileStore.UsePathForTests(Path.Combine(Path.GetTempPath(), "magic_selftest_profile_" + System.Diagnostics.Process.GetCurrentProcess().Id + ".json"));
-				ContentTests(); FormulaStatResourceTests(); QueryTests(); CastInterceptorTests(); FireballReactionTests(); PoisonTests(); SummonTests(); TrapTests();
-				MeteorTests(); CurseTests(); ChainTests(); CoinWeatherTests(); ObstacleTests(); ChargedTests(); AutoCastPolicyTests(); 				MagicSelfTestUi.CodeSpellTests(); MagicSelfTestUi.AuditTests(); MagicSelfTestUi.GoalRoundTests(); MagicSelfTestUi.BindingTests(); MagicSelfTestUi.ProfileTests(); MagicFusionRollSelfTest.Run(); SnapshotTests(); PendingQueueTests(); ModConfigAndRenderOrderTests();
-				MagicSelfTestUi.UITests();
-				ZombieStarRenderTests();
+				RunSuites();
 				KeyValuePair<string, Action>[] extra = sExternalSuites.ToArray();
 				sExternalSuites.Clear();
 				foreach (KeyValuePair<string, Action> kv in extra) Section(kv.Key, kv.Value);
 			}
 			catch (Exception ex) { sFail++; sFailures.Add("fatal " + ex.GetType().Name + ": " + ex.Message); sLog.AppendLine("FATAL " + ex); }
 			string dir = string.IsNullOrEmpty(directory) ? AppDomain.CurrentDomain.BaseDirectory : directory;
-			string summary = "MagicEdition Selftest: " + sPass + " passed, " + sFail + " failed" + (sFail > 0 ? " | " + string.Join("; ", sFailures.Take(15)) : " | PASS");
+			string summary = "MagicEdition Selftest: " + sPass + " passed, " + sFail + " failed, " + sSkipped + " skipped" + (sFail > 0 ? " | " + string.Join("; ", sFailures.Take(15)) : " | PASS");
 			sLog.AppendLine(summary);
-			try { Directory.CreateDirectory(dir); File.WriteAllText(Path.Combine(dir, "magic_selftest_report.txt"), sLog.ToString(), new UTF8Encoding(false)); } catch { }
+			try { Directory.CreateDirectory(dir); File.WriteAllText(Path.Combine(dir, "magic_selftest_report.txt"), sLog.ToString(), new UTF8Encoding(false)); }
+			catch (Exception ex) { SpellLogger.Warn("Cannot write self-test report: " + ex.Message); return false; }
 			try { Console.WriteLine("[magic_selftest] " + summary); } catch { }
 			return sFail == 0;
 		}
@@ -391,7 +475,7 @@ namespace MagicEdition.Gameplay
 				SpellSystem.Tick(b, 100); bool at100 = cast.TriggerCount == 2 && cast.State == SpellCastState.Active;
 				SpellSystem.Tick(b, 200);
 				Check("G02 repeated ticks 100t x3 then expires", before100 && at100 && cast.TriggerCount == 3 && cast.State == SpellCastState.Expired && SpellSystem.GetActiveCasts(b).Length == 0);
-				SpellCast c2; SpellSystem.Tick(b, 260); bool second = SpellSystem.Cast(b, summon, new NullCaster(), Aim(420, 220));
+				SpellSystem.Tick(b, 260); bool second = SpellSystem.Cast(b, summon, new NullCaster(), Aim(420, 220));
 				SpellSystem.Tick(b, 360); bool third = SpellSystem.Cast(b, summon, new NullCaster(), Aim(440, 240));
 				Check("G03 charges consumed 2->1->0", second && third && SpellSystem.GetCharges(b, summon.Id) == 0);
 				Check("G04 exhausted bank rejects", !SpellSystem.Cast(b, summon, new NullCaster(), Aim(450, 250)));
@@ -874,7 +958,7 @@ namespace MagicEdition.Gameplay
 				FieldInfo fCoin = riType.GetField("mModCoin", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
 				FieldInfo fReg = riType.GetField("mModWorldDraw", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
 				Array arr = Array.CreateInstance(riType, 16);
-				for (int i = 0; i < 16; i++) arr.SetValue(FormatterServices.GetUninitializedObject(riType), i);
+				for (int i = 0; i < 16; i++) arr.SetValue(RuntimeHelpers.GetUninitializedObject(riType), i);
 				object[] cargs = new object[] { rb, arr, 0 };
 				collect.Invoke(null, cargs);
 				int count = (int)cargs[2];
@@ -892,7 +976,7 @@ namespace MagicEdition.Gameplay
 				// 运行时改 WorldZOrder 立即生效：把冰墙提到僵尸层后，法术回调（BeforePlants）先画，冰墙与金币依次在后。
 				rwall.WorldZOrder = ModWorldRenderLayer.Zombies;
 				Array arr2 = Array.CreateInstance(riType, 16);
-				for (int i = 0; i < 16; i++) arr2.SetValue(FormatterServices.GetUninitializedObject(riType), i);
+				for (int i = 0; i < 16; i++) arr2.SetValue(RuntimeHelpers.GetUninitializedObject(riType), i);
 				object[] cargs2 = new object[] { rb, arr2, 0 };
 				collect.Invoke(null, cargs2);
 				int count2 = (int)cargs2[2];

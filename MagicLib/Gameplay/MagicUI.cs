@@ -159,6 +159,7 @@ namespace MagicEdition.Gameplay
 			try { ModWorldRenderOrderApi.Register(WorldSpellFxDrawId, ModWorldRenderLayer.BeforePlants, DrawWorldSpellFx); } catch (Exception ex) { SpellLogger.Warn("world fx layer register failed: " + ex.Message); }
 			try { ModWorldRenderOrderApi.Register(ReleaseButtonWorldDrawId, ModWorldRenderLayer.BeforePlants, DrawReleaseButtonWorld); } catch (Exception ex) { SpellLogger.Warn("release button world layer register failed: " + ex.Message); }
 			UpdateGameChrome();
+			if (MagicProfileStore.IsReadOnly) Notify("档案读取失败，原档已保留。请解除占用或恢复备份后重载。");
 		}
 
 		/// <summary>世界特效回调的本地 Id（完整 Id 为 owner:spell_world_fx）。</summary>
@@ -306,6 +307,7 @@ namespace MagicEdition.Gameplay
 		public static void CloseBook() { if (IsBookOpen) CloseBookInternal(); }
 		private static void CloseBookInternal()
 		{
+			sWrappedDetails.Clear();
 			ModPanel p = sBook;
 			CloseBookPopups();
 			sBook = null; sBookWidget = null; sDragSlider = 0; sSuppressClick = false; sSchoolBarUntil = sSpellBarUntil = sDetailBarUntil = 0;
@@ -331,15 +333,16 @@ namespace MagicEdition.Gameplay
 
 		// ================= 数据与选择 =================
 		/// <summary>浏览页面只渲染「至少遇到过一个该派系法术」的派系；其它模式仅过滤空派系/隐藏载体。</summary>
-		private static SpellSchool[] GetVisibleSchools()
+		private static SpellSchool[] GetVisibleSchools() => VisibleSchools(MagicSpellCatalog.All());
+		private static SpellSchool[] VisibleSchools(SpellDefinition[] all)
 		{
-			SpellDefinition[] all = MagicSpellCatalog.All();
 			bool browseOnly = sMode == MagicBookMode.Browse;
 			MagicProfile profile = MagicProfileStore.Current;
-			return SpellSchoolRegistry.All().Where(s => s != null && all.Any(d =>
-				d != null && !d.HiddenFromBook
-				&& (!browseOnly || IsSpellEncountered(d, profile))
-				&& string.Equals(SpellSchoolRegistry.NormalizeId(d.SchoolId), SpellSchoolRegistry.NormalizeId(s.Id), StringComparison.OrdinalIgnoreCase))).ToArray();
+			var visible = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+			foreach (var d in all)
+				if (d != null && !d.HiddenFromBook && (!browseOnly || IsSpellEncountered(d, profile)))
+					visible.Add(SpellSchoolRegistry.NormalizeId(d.SchoolId));
+			return SpellSchoolRegistry.All().Where(s => s != null && visible.Contains(SpellSchoolRegistry.NormalizeId(s.Id))).ToArray();
 		}
 
 		/// <summary>玩家是否遇到过该法术：已解锁，或曾在实际对局中遇见过（含敌方/特殊法术）。</summary>
@@ -349,16 +352,18 @@ namespace MagicEdition.Gameplay
 			if (theProfile.EncounteredSpells != null && theProfile.EncounteredSpells.Contains(theDef.Id, StringComparer.OrdinalIgnoreCase)) return true;
 			return theProfile.IsUnlocked(theDef);
 		}
-		private static SpellDefinition[] GetSchoolItems(string schoolId)
+		private static SpellDefinition[] GetSchoolItems(string schoolId) => SchoolItems(schoolId, MagicSpellCatalog.All());
+		private static SpellDefinition[] SchoolItems(string schoolId, SpellDefinition[] catalog)
 		{
 			object ruleBoard = CurrentBoardRaw;
-			IEnumerable<SpellDefinition> q = MagicSpellCatalog.All().Where(d => d != null && !d.HiddenFromBook);
+			IEnumerable<SpellDefinition> q = catalog.Where(d => d != null && d.IsActive && !d.HiddenFromBook);
 			// 释放界面取消按学院分类：同一页面直接列出本关全部可用法术（关卡规则优先，否则玩家带入配置）。
 			if (sMode == MagicBookMode.Release) q = q.Where(d => MagicLevelLoadout.IsAvailable(ruleBoard, d));
 			else
 			{
 				if (sMode == MagicBookMode.Select) q = q.Where(d => !d.FusionOnly); // 选卡候选池排除仅能通过合成获得的产物
-				q = q.Where(d => string.Equals(SpellSchoolRegistry.NormalizeId(d.SchoolId), SpellSchoolRegistry.NormalizeId(schoolId), StringComparison.OrdinalIgnoreCase));
+				string normalizedId = SpellSchoolRegistry.NormalizeId(schoolId);
+				q = q.Where(d => string.Equals(SpellSchoolRegistry.NormalizeId(d.SchoolId), normalizedId, StringComparison.OrdinalIgnoreCase));
 			}
 			return SortSpells(q.Where(d => FilterMatches(d))).ToArray();
 		}
@@ -448,6 +453,37 @@ namespace MagicEdition.Gameplay
 
 		// ================= 全局入口按钮/状态 =================
 		private static string sDiagLast;
+		// 状态刷新和绘制交替执行，分别去重，避免画面不变时反复拼接并写入同两条日志。
+		private readonly record struct ChromeDiagnostic(
+			bool Hidden, bool Targeting, bool HasBoard, bool Current, int ScreenW, int ScreenH,
+			bool Chooser, bool Finished, bool Award, bool Play, bool Release, bool ChooserButton,
+			(int X, int Y, int Width, int Height)? ReleaseRect, int ChooserX, int ChooserY);
+		private static ChromeDiagnostic? sLastChrome;
+		private static (int X, int Y, int Width, int Height, bool Book)? sLastDraw;
+
+		private static void TraceChrome(bool hidden, bool chooser = false, bool finished = false,
+			bool award = false, bool play = false, ModUIRect chooseRect = default)
+		{
+			bool release = !hidden && sReleaseButton != null && sReleaseButton.Visible;
+			if (!release) sLastDraw = null;
+			var r = !hidden ? sReleaseButton?.Rect : null;
+			var state = new ChromeDiagnostic(hidden, sTargeting, HasBoardContext, ModDebugApi.CurrentBoard != null,
+				SafeScreenWidth, SafeScreenHeight, chooser, finished, award, play, release,
+				!hidden && sChooserButton != null && sChooserButton.Visible,
+				r is { } rect ? (rect.X, rect.Y, rect.Width, rect.Height) : null,
+				chooser ? chooseRect.X : 0, chooser ? chooseRect.Y : 0);
+			if (state == sLastChrome) return;
+			sLastChrome = state;
+			if (hidden)
+			{
+				Diag($"chrome hidden=true book={hidden} targeting={state.Targeting} hasBoard={state.HasBoard} cur={state.Current} sw={state.ScreenW} sh={state.ScreenH}");
+				return;
+			}
+			string relRect = state.ReleaseRect is { } rr ? $"{rr.X},{rr.Y},{rr.Width},{rr.Height}" : "null";
+			string chooserRect = chooser ? $"{state.ChooserX},{state.ChooserY}" : "-";
+			Diag($"chrome hidden=false chooser={chooser} hasBoard={state.HasBoard} finished={finished} award={award} cur={state.Current} targeting={state.Targeting} play={play} rel={release} relRect={relRect} sw={state.ScreenW} sh={state.ScreenH} chooserRect={chooserRect} chooserBtn={state.ChooserButton}");
+		}
+
 		internal static void Diag(string s)
 		{
 			if (s == sDiagLast) return; sDiagLast = s;
@@ -497,7 +533,7 @@ namespace MagicEdition.Gameplay
 			{
 				try { if (sChooserButton != null) sChooserButton.Visible = false; } catch { }
 				try { if (sReleaseButton != null) sReleaseButton.Visible = false; } catch { }
-				Diag("chrome hidden=true book=" + IsBookOpen + " targeting=" + sTargeting + " hasBoard=" + HasBoardContext + " cur=" + (ModDebugApi.CurrentBoard != null) + " sw=" + SafeScreenWidth + " sh=" + SafeScreenHeight);
+				TraceChrome(true);
 				return;
 			}
 			ModUIRect chooseRect = default(ModUIRect);
@@ -519,7 +555,7 @@ namespace MagicEdition.Gameplay
 				sReleaseButton.Visible = play && !sTargeting;
 				if (play) sReleaseButton.Rect = ComputeReleaseButtonRect();
 			}
-			Diag("chrome hidden=false chooser=" + chooser + " hasBoard=" + HasBoardContext + " finished=" + levelFinished + " award=" + awardShowing + " cur=" + (ModDebugApi.CurrentBoard != null) + " targeting=" + sTargeting + " play=" + play + " rel=" + (sReleaseButton != null && sReleaseButton.Visible) + " relRect=" + (sReleaseButton != null ? sReleaseButton.Rect.X + "," + sReleaseButton.Rect.Y + "," + sReleaseButton.Rect.Width + "," + sReleaseButton.Rect.Height : "null") + " sw=" + SafeScreenWidth + " sh=" + SafeScreenHeight + " chooserRect=" + (chooser ? chooseRect.X + "," + chooseRect.Y : "-") + " chooserBtn=" + (sChooserButton != null && sChooserButton.Visible));
+			TraceChrome(false, chooser, levelFinished, awardShowing, play, chooseRect);
 		}
 		private static void SyncGlobalOverlays() { UpdateGameChrome(); }
 
@@ -793,7 +829,12 @@ namespace MagicEdition.Gameplay
 
 		private static void DrawReleaseButtonVisual(ModUIRect r, bool hov)
 		{
-			Diag("drawReleaseButton rect=" + r.X + "," + r.Y + "," + r.Width + "," + r.Height + " book=" + IsBookOpen);
+			var draw = (r.X, r.Y, r.Width, r.Height, Book: IsBookOpen);
+			if (sLastDraw is not { } previous || previous != draw)
+			{
+				sLastDraw = draw;
+				Diag($"drawReleaseButton rect={r.X},{r.Y},{r.Width},{r.Height} book={draw.Book}");
+			}
 			ModUIPaint.Shadow(r, 4, 80);
 			ModUIPaint.RoundedRect(r, 7, hov ? C(88, 60, 146, 252) : C(56, 39, 100, 246));
 			ModUIPaint.RoundedOutline(r, 7, hov ? Gold : C(208, 174, 110), 2);
@@ -832,15 +873,15 @@ namespace MagicEdition.Gameplay
 			try
 			{
 				object raw = ModDebugApi.CurrentBoard ?? TestBoardOverride ?? (d != null ? d.Board : null);
-				if (raw == null) return;
-				int now = SpellSystem.GetCurrentTick(raw);
-				SpellCast[] casts = SpellSystem.GetActiveCasts(raw);
+				if (!SpellSystem.TryGetRenderFrame(raw, out var frame)) return;
+				int now = frame.Tick;
+				SpellCast[] casts = frame.Casts;
 				float pulse = 0.5f + 0.5f * (float)Math.Sin(now * 0.12);
 				for (int i = 0; i < casts.Length; i++)
 				{
-				SpellCast c = casts[i]; if (c == null || c.Definition == null) continue;
-				if (c.Definition.CodeSpell != null) continue; // 代码法术由 Spell.RenderCast 自行绘制世界释放渲染
-				string id = c.Definition.Id ?? string.Empty; int ax = (int)c.Aim.X, ay = (int)c.Aim.Y;
+					SpellCast c = casts[i]; if (c?.Definition == null || !c.IsLive || !c.Definition.IsActive) continue;
+					if (c.Definition.CodeSpell != null) continue; // 代码法术由 Spell.RenderCast 自行绘制世界释放渲染
+					string id = c.Definition.Id ?? string.Empty; int ax = (int)c.Aim.X, ay = (int)c.Aim.Y;
 					int alpha = (int)(130 + 60 * pulse);
 					if (id.EndsWith(":poison_mist", StringComparison.OrdinalIgnoreCase) && c.State == SpellCastState.Active)
 					{
@@ -881,7 +922,7 @@ namespace MagicEdition.Gameplay
 						ModUIPaint.Circle((int)c.ProjectileX - 2, (int)c.ProjectileY - 2, 5, new SexyColor(255, 240, 255, 245));
 					}
 				}
-				SpellVisual[] visuals = SpellSystem.GetVisuals(raw);
+				SpellVisual[] visuals = frame.Visuals;
 				for (int i = 0; i < visuals.Length; i++)
 				{
 					SpellVisual v = visuals[i]; if (v == null) continue;
@@ -894,7 +935,7 @@ namespace MagicEdition.Gameplay
 					DrawFxRing(x, y, radius, col, 2);
 					ModUIPaint.Circle(x, y, 5, new SexyColor(col.mRed, col.mGreen, col.mBlue, (byte)(col.mAlpha / 2)));
 				}
-				SpellSystem.RenderCodeSpells(raw, d);
+				SpellSystem.RenderCodeFrame(frame, d);
 			}
 			catch { }
 		}
@@ -960,9 +1001,13 @@ namespace MagicEdition.Gameplay
 			ModUIPaint.RoundedOutline(tabs.Close, 5, closeHover ? Gold : C(222, 172, 120), 1);
 			ModDrawApi.DrawText("×", tabs.Close.X + tabs.Close.Width / 2, tabs.Close.Y + 1, Gold, DrawStringJustification.DS_ALIGN_CENTER);
 
-			if (sMode != MagicBookMode.Release) DrawSchoolRow(ox, oy);
 			if (sMode == MagicBookMode.Release) DrawReleaseGrid(ox, oy);
-			else DrawSplitBrowse(ox, oy, draw);
+			else
+			{
+				var catalog = MagicSpellCatalog.All();
+				DrawSchoolRow(ox, oy, VisibleSchools(catalog));
+				DrawSplitBrowse(ox, oy, draw, catalog);
+			}
 			DrawFilterSortBar(ox, oy);
 			if (sMode == MagicBookMode.Select) DrawLoadoutOrderBar(ox, oy);
 
@@ -987,16 +1032,17 @@ namespace MagicEdition.Gameplay
 		// ================= 顶部派系卡槽 + 横滑条 =================
 		private static ModUIRect GetSchoolViewport(int ox, int oy) { return new ModUIRect(ox + SchoolX, oy + SchoolY, SchoolViewW, SchoolH); }
 		private static ModUIRect GetSchoolSliderRect(int ox, int oy) { return new ModUIRect(ox + 76, oy + 100, BookW - 152, 8); }
-		private static int SchoolThumbW(ModUIRect track)
+		private static int SchoolThumbW(ModUIRect track, int count = -1)
 		{
-			int n = GetVisibleSchools().Length; int total = n * SchoolBtnW + Math.Max(0, n - 1) * SchoolGap;
+			int n = count >= 0 ? count : GetVisibleSchools().Length;
+			int total = n * SchoolBtnW + Math.Max(0, n - 1) * SchoolGap;
 			if (total <= SchoolViewW) return track.Width;
 			return Math.Max(34, (int)((long)track.Width * SchoolViewW / Math.Max(1, total)));
 		}
-		private static void DrawSchoolRow(int ox, int oy)
+		private static void DrawSchoolRow(int ox, int oy, SpellSchool[] schools)
 		{
-			SpellSchool[] schools = GetVisibleSchools();
-			sSchoolScroll = ClampSchoolScroll(sSchoolScroll);
+			int max = Math.Max(0, schools.Length * SchoolBtnW + Math.Max(0, schools.Length - 1) * SchoolGap - SchoolViewW);
+			sSchoolScroll = Math.Clamp(sSchoolScroll, 0, max);
 			ModUIRect vp = GetSchoolViewport(ox, oy);
 			ModDrawApi.SetClipRect(vp.X, vp.Y, vp.Width, vp.Height);
 			try
@@ -1017,11 +1063,11 @@ namespace MagicEdition.Gameplay
 			finally { ModDrawApi.ClearClipRect(); }
 			// 横滑条：模仿原版图鉴，白色半透明，不滑动时自动隐藏（仅滚动/拖动后短暂出现）。
 			ModUIRect track = GetSchoolSliderRect(ox, oy);
-			int max = MaxSchoolScroll(); float progress = max > 0 ? (float)sSchoolScroll / max : 0f;
+			float progress = max > 0 ? (float)sSchoolScroll / max : 0f;
 			bool active = max > 0 && (sDragSlider == 1 || Environment.TickCount < sSchoolBarUntil);
 			if (active)
 			{
-				float frac = (float)SchoolThumbW(track) / Math.Max(1, track.Width);
+				float frac = (float)SchoolThumbW(track, schools.Length) / Math.Max(1, track.Width);
 				DrawAlmanacScrollbar(track, progress, frac, false);
 			}
 		}
@@ -1165,7 +1211,10 @@ namespace MagicEdition.Gameplay
 				ModDrawApi.SetClipRect(ox + (sMode == MagicBookMode.Release ? 16 : 22), oy + top, sMode == MagicBookMode.Release ? BookW - 32 : 414, viewH);
 				try
 				{
-					for (int i = 0; i < items.Length; i++)
+					int pitch = Math.Max(1, btnH + gapY);
+					int first = Math.Max(0, (sSpellScroll - btnH + pitch - 1) / pitch) * cols;
+					int end = Math.Min(items.Length, (1 + (sSpellScroll + viewH) / pitch) * cols);
+					for (int i = first; i < end; i++)
 					{
 						int col = i % cols, row = i / cols;
 						int y = oy + top + row * (btnH + gapY) - sSpellScroll;
@@ -1259,9 +1308,9 @@ namespace MagicEdition.Gameplay
 			else DrawSpellGrid(ox, oy, items);
 		}
 
-		private static void DrawSplitBrowse(int ox, int oy, ModDrawContext draw)
+		private static void DrawSplitBrowse(int ox, int oy, ModDrawContext draw, SpellDefinition[] catalog)
 		{
-			SpellDefinition[] items = GetSchoolItems(sSelectedSchoolId);
+			SpellDefinition[] items = SchoolItems(sSelectedSchoolId, catalog);
 			if (items.Length == 0) ModDrawApi.DrawTextShadow("这个派系暂时没有法术", ox + 30 + 180, oy + 250, ClayInk, DrawStringJustification.DS_ALIGN_CENTER);
 			else DrawSpellGrid(ox, oy, items);
 			DrawDetailPane(ox, oy, draw);
@@ -1269,14 +1318,23 @@ namespace MagicEdition.Gameplay
 
 		// ================= 右侧图鉴详情（厚边框 + 可滚动文本） =================
 		private sealed class DetailLine { public string Text = string.Empty; public SexyColor Color; }
+		// 仅保留换行结果。费用、状态、配色与第三方绘制回调仍逐帧计算。
+		private static readonly Dictionary<(string text, int width, int measured, int height), string[]> sWrappedDetails = new();
 		private static ModUIRect ExpandRect(ModUIRect r, int pad) { return new ModUIRect(r.X - pad, r.Y - pad, r.Width + pad * 2, r.Height + pad * 2); }
 		private static void AppendDetailLines(List<DetailLine> lines, string text, int maxWidth, SexyColor color)
 		{
 			if (string.IsNullOrEmpty(text)) return;
 			int measured = ModDrawApi.MeasureTextWidth(text);
 			// 无头自检没有字体设备时 MeasureTextWidth 返回 0：用保守估算宽度继续按字符换行，保证逻辑与实机一致可测。
-			if (measured == 0) measured = text.Length * 12;
-			if (measured <= maxWidth) { lines.Add(new DetailLine { Text = text, Color = color }); return; }
+			int width = measured == 0 ? text.Length * 12 : measured;
+			if (width <= maxWidth && !text.Contains('\n')) { lines.Add(new DetailLine { Text = text, Color = color }); return; }
+			var key = (text, maxWidth, measured, ModDrawApi.MeasureTextHeight());
+			if (sWrappedDetails.TryGetValue(key, out var wrapped))
+			{
+				foreach (string part in wrapped) lines.Add(new DetailLine { Text = part, Color = color });
+				return;
+			}
+			int start = lines.Count;
 			string cur = string.Empty;
 			for (int i = 0; i < text.Length; i++)
 			{
@@ -1292,6 +1350,13 @@ namespace MagicEdition.Gameplay
 				else cur = trial;
 			}
 			if (cur.Length > 0) lines.Add(new DetailLine { Text = cur, Color = color });
+			if (text.Length <= 4096)
+			{
+				if (sWrappedDetails.Count >= 128) sWrappedDetails.Clear();
+				var parts = new string[lines.Count - start];
+				for (int i = 0; i < parts.Length; i++) parts[i] = lines[start + i].Text;
+				sWrappedDetails[key] = parts;
+			}
 		}
 		private static List<DetailLine> BuildDetailLines(SpellDefinition def, int textWidth)
 		{
@@ -1733,6 +1798,8 @@ namespace MagicEdition.Gameplay
 					SpellCast probe = new SpellCast { Aim = pv.Aim, Definition = def, BoardObject = board.BoardObject };
 					pv.Affected = def.Query.Resolve(board, probe).Where(t => t.IsValid).ToList();
 				}
+				else if (pv.HasSnap && (def.Targeting == SpellTargetingMode.Entity || def.Targeting == SpellTargetingMode.PointAndEntity))
+					pv.Affected = new List<SpellTarget> { pv.Snapped };
 			}
 			catch { }
 			if (!string.IsNullOrEmpty(rc.RejectReason)) { pv.BlockReason = rc.RejectReason; return pv; }

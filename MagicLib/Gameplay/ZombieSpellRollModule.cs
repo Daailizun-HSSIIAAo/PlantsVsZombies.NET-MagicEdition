@@ -6,6 +6,7 @@ using System.Runtime.CompilerServices;
 using Lawn;
 using Lawn.Modding;
 using MagicEdition.Spells;
+using Newtonsoft.Json.Linq;
 
 namespace MagicEdition.Gameplay
 {
@@ -141,7 +142,7 @@ namespace MagicEdition.Gameplay
 		private static readonly Random sRandom = new Random();
 		private static IDisposable sHookHandle;
 		private static Type sContextType;
-		private static PropertyInfo sPropBoard, sPropZombie, sPropWave, sPropSystemKind, sPropConverted, sPropBaseType, sPropFinalArchetype, sPropRemaining;
+		private static PropertyInfo sPropBoard, sPropZombie, sPropWave, sPropSystemKind, sPropBaseType, sPropInitialArchetype, sPropFinalArchetype, sPropRemaining;
 		private static Func<object, int> sHookCallback;
 
 		public static bool IsHookRegistered { get { return sHookHandle != null; } }
@@ -155,7 +156,8 @@ namespace MagicEdition.Gameplay
 		{
 			lock (sGate)
 			{
-				if (sHookHandle != null) { try { sHookHandle.Dispose(); } catch { } sHookHandle = null; }
+				DetachEliteWaves();
+				sBoards.Clear();
 				sGlobalRule = ZombieSpellRollRule.CreateDefault();
 				sByArchetypeId.Clear(); sByVanillaType.Clear(); sByCustomLevelId.Clear(); sByAdventureLevel.Clear(); sByGameMode.Clear();
 			}
@@ -414,24 +416,34 @@ namespace MagicEdition.Gameplay
 		private static double DefaultNextUnit() { lock (sRandom) return sRandom.NextDouble(); }
 
 		// ================= 运行时挂钩 elite_waves =================
+		internal static void DetachEliteWaves()
+		{
+			lock (sGate)
+			{
+				IDisposable old = sHookHandle;
+				sHookHandle = null;
+				sContextType = null;
+				sPropBoard = sPropZombie = sPropWave = sPropSystemKind = sPropBaseType = null;
+				sPropInitialArchetype = sPropFinalArchetype = sPropRemaining = null;
+				try { old?.Dispose(); } catch (Exception ex) { SpellLogger.Warn("elite_waves detach: " + ex.Message); }
+			}
+		}
 		private static void EnsureHookRegistered()
 		{
-			if (sHookHandle != null) return;
 			try
 			{
-				Type hooksType = null;
-				foreach (Assembly asm in AppDomain.CurrentDomain.GetAssemblies())
-				{
-					try { hooksType = asm.GetType("EliteWaves.EliteWavesPostSpawnHooks", false); } catch { }
-					if (hooksType != null) break;
-				}
-				if (hooksType == null) return;
-				MethodInfo reg = hooksType.GetMethod("Register", BindingFlags.Public | BindingFlags.Static);
+				// 热更新时旧程序集可能仍在 AppDomain 中，只使用宿主当前发布的提供方。
+				if (!ModLoader.TryGetLoadedModAssembly("elite_waves", out Assembly asm)) return;
+				Type hooksType = asm.GetType("EliteWaves.EliteWavesPostSpawnHooks", false);
+				MethodInfo reg = hooksType?.GetMethod("Register", BindingFlags.Public | BindingFlags.Static);
 				if (reg == null) return;
-				if (sHookCallback == null) sHookCallback = OnEliteWavesPostSpawn;
-				object handle = reg.Invoke(null, new object[] { sHookCallback });
-				sHookHandle = handle as IDisposable;
-				if (sHookHandle != null) SpellLogger.Info("ZombieSpellRollModule attached to elite_waves PostSpawnHooks.");
+				lock (sGate)
+				{
+					if (sHookHandle != null) return;
+					if (sHookCallback == null) sHookCallback = OnEliteWavesPostSpawn;
+					sHookHandle = reg.Invoke(null, new object[] { sHookCallback }) as IDisposable;
+					if (sHookHandle != null) SpellLogger.Info("ZombieSpellRollModule attached to elite_waves PostSpawnHooks.");
+				}
 			}
 			catch (Exception ex) { SpellLogger.Warn("ZombieSpellRollModule EnsureHookRegistered failed: " + ex.Message); }
 		}
@@ -442,7 +454,8 @@ namespace MagicEdition.Gameplay
 			Type t = ctxObj.GetType();
 			sPropBoard = t.GetProperty("Board"); sPropZombie = t.GetProperty("Zombie");
 			sPropWave = t.GetProperty("Wave"); sPropSystemKind = t.GetProperty("SystemKind");
-			sPropConverted = t.GetProperty("ConvertedToElite"); sPropBaseType = t.GetProperty("BaseZombieType");
+			sPropBaseType = t.GetProperty("BaseZombieType");
+			sPropInitialArchetype = t.GetProperty("InitialArchetypeId");
 			sPropFinalArchetype = t.GetProperty("FinalArchetypeId"); sPropRemaining = t.GetProperty("RemainingBudget");
 			sContextType = t;
 		}
@@ -459,19 +472,19 @@ namespace MagicEdition.Gameplay
 				int wave = sPropWave != null ? Convert.ToInt32(sPropWave.GetValue(ctxObj, null)) : -1;
 				int systemKind = sPropSystemKind != null ? Convert.ToInt32(sPropSystemKind.GetValue(ctxObj, null)) : 2;
 				int baseType = sPropBaseType != null ? Convert.ToInt32(sPropBaseType.GetValue(ctxObj, null)) : 0;
+				int initialArch = sPropInitialArchetype != null ? Convert.ToInt32(sPropInitialArchetype.GetValue(ctxObj, null)) : 0;
 				int finalArch = sPropFinalArchetype != null ? Convert.ToInt32(sPropFinalArchetype.GetValue(ctxObj, null)) : 0;
 				int remaining = sPropRemaining != null ? Convert.ToInt32(sPropRemaining.GetValue(ctxObj, null)) : 0;
 
 				int zombieArch = 0;
 				try { zombieArch = ModContentRegistry.GetArchetypeIdOfZombie(zombie); } catch { }
-				if (zombieArch <= 0) zombieArch = finalArch;
-				int currentArch = zombieArch > 0 ? zombieArch : finalArch;
+				int currentArch = zombieArch > 0 ? zombieArch : finalArch > 0 ? finalArch : initialArch;
 
-				ZombieSpellRollRule rule = ResolveEffectiveRule(board, baseType, currentArch, finalArch);
+				ZombieSpellRollRule rule = ResolveEffectiveRule(board, baseType, currentArch, initialArch);
 				bool useBudget = systemKind == 1;
 				if (rule == null || rule.Enabled == false || rule.Spells == null || rule.Spells.Count == 0) return 0;
 
-				int basePoints = ResolveBasePoints(board, wave, baseType, currentArch, finalArch);
+				int basePoints = ResolveBasePoints(board, wave, baseType, currentArch);
 				int totalSpent;
 				List<SpellDefinition> rolled = RollSpells(rule, basePoints, Math.Max(0, remaining), useBudget, DefaultNextUnit, out totalSpent);
 				if (rolled.Count > 0) AttachSpellsToZombie(board, zombie, rolled, rule.CastIntervalTicks ?? 180);
@@ -485,7 +498,7 @@ namespace MagicEdition.Gameplay
 			}
 		}
 
-		private static int ResolveBasePoints(object board, int wave, int baseType, int currentArch, int finalArch)
+		private static int ResolveBasePoints(object board, int wave, int baseType, int currentArch)
 		{
 			try
 			{
@@ -532,32 +545,50 @@ namespace MagicEdition.Gameplay
 		/// </summary>
 		public static List<SpellDefinition> GetHeldSpells(object board, object zombie)
 		{
-			List<SpellDefinition> result = new List<SpellDefinition>();
-			if (board == null || zombie == null) return result;
-			BoardCastBook book = sBoards.GetValue(board, _ => new BoardCastBook());
-			lock (book.Gate)
+			var result = new List<SpellDefinition>();
+			if (board != null && zombie != null) CollectHeldSpells(board, zombie, result, null);
+			return result;
+		}
+
+		internal static bool HasRollStates(object board)
+		{
+			if (!sBoards.TryGetValue(board, out var book)) return false;
+			lock (book.Gate) return book.States.Count > 0;
+		}
+
+		// The render pass already has one grouped snapshot. Public queries still return
+		// independent lists, including the death-event snapshot until Tick cleans it up.
+		internal static void CollectHeldSpells(object board, object zombie, List<SpellDefinition> result,
+			IReadOnlyList<SpellDefinition> bindings)
+		{
+			result.Clear();
+			if (sBoards.TryGetValue(board, out var book))
 			{
-				ZombieCastState st;
-				if (book.States.TryGetValue(zombie, out st) && st != null)
+				lock (book.Gate)
 				{
-					foreach (CastSlot slot in st.Slots)
-						if (slot != null && slot.Spell != null && !result.Any(x => string.Equals(x.Id, slot.Spell.Id, StringComparison.OrdinalIgnoreCase)))
-							result.Add(slot.Spell);
+					if (book.States.TryGetValue(zombie, out var state) && state != null)
+						foreach (CastSlot slot in state.Slots) AddUniqueHeld(result, slot?.Spell);
 				}
 			}
 			try
 			{
-				SpellBindingInfo[] bound = SpellBindings.GetAll(board);
-				for (int i = 0; i < bound.Length; i++)
+				if (bindings == null)
 				{
-					SpellBindingInfo bi = bound[i];
-					if (bi == null || !bi.Active || bi.Spell == null || bi.Bound.Kind != SpellEntityKind.Zombie || bi.Bound.Zombie.Zombie == null) continue;
-					if (!ReferenceEquals(bi.Bound.Zombie.Zombie, zombie)) continue;
-					if (!result.Any(x => string.Equals(x.Id, bi.Spell.Id, StringComparison.OrdinalIgnoreCase))) result.Add(bi.Spell);
+					var single = new List<SpellDefinition>();
+					SpellBindings.AppendZombieSpells(board, zombie, single);
+					bindings = single;
 				}
+				for (int i = 0; i < bindings.Count; i++) AddUniqueHeld(result, bindings[i]);
 			}
 			catch (Exception ex) { SpellLogger.Warn("GetHeldSpells binding query exception isolated: " + ex.Message); }
-			return result;
+		}
+
+		private static void AddUniqueHeld(List<SpellDefinition> held, SpellDefinition spell)
+		{
+			if (spell == null || !spell.IsActive) return;
+			for (int i = 0; i < held.Count; i++)
+				if (string.Equals(held[i].Id, spell.Id, StringComparison.OrdinalIgnoreCase)) return;
+			held.Add(spell);
 		}
 
 		/// <summary>移除指定僵尸由抽取模块挂载的全部法术（不影响 SpellBindings 绑定）；僵尸无记录时无副作用。</summary>
@@ -574,15 +605,108 @@ namespace MagicEdition.Gameplay
 			sBoards.Remove(board);
 		}
 
-		/// <summary>由 MagicGameplay.OnUpdateFrame 调用：清理失效僵尸并驱动抽中法术的定时自动释放。</summary>
+		/// <summary>清除已卸载内容提供的施法槽，避免旧法术的委托继续运行。</summary>
+		public static void RemoveByOwner(string ownerId)
+		{
+			if (string.IsNullOrEmpty(ownerId)) return;
+			foreach (KeyValuePair<object, BoardCastBook> entry in sBoards)
+			{
+				BoardCastBook book = entry.Value;
+				lock (book.Gate)
+				{
+					foreach (object zombie in book.States.Keys.ToArray())
+					{
+						List<CastSlot> slots = book.States[zombie].Slots;
+						slots.RemoveAll(s => string.Equals(s.Spell.OwnerId, ownerId, StringComparison.OrdinalIgnoreCase));
+						if (slots.Count == 0) book.States.Remove(zombie);
+					}
+				}
+			}
+		}
+
+		/// <summary>仅导出抽取槽位。数组保留槽序，等待时间相对当前棋盘的法术时钟。</summary>
+		public static JArray ExportSnapshots(object board)
+		{
+			JArray result = new JArray();
+			if (board == null || !sBoards.TryGetValue(board, out BoardCastBook book)) return result;
+			int now = SpellSystem.GetCurrentTick(board);
+			lock (book.Gate)
+			{
+				if (book.States.Count == 0) return result;
+				foreach (ModZombieView z in ModSceneApi.GetZombies(board, false))
+				{
+					if (!book.States.TryGetValue(z.Zombie, out ZombieCastState state)) continue;
+					int saveId = ModSaveApi.GetEntitySaveId(z.Zombie);
+					if (saveId < 0) continue;
+					JArray slots = new JArray();
+					foreach (CastSlot slot in state.Slots)
+					{
+						if (slot.Spell == null || !slot.Spell.IsActive || string.IsNullOrEmpty(slot.Spell.Id)) continue;
+						slots.Add(new JObject
+						{
+							["spellId"] = slot.Spell.Id,
+							["intervalTicks"] = slot.IntervalTicks,
+							["nextTickIn"] = Math.Max(0, slot.NextTick - now)
+						});
+					}
+					if (slots.Count != 0) result.Add(new JObject { ["entitySaveId"] = saveId, ["slots"] = slots });
+				}
+			}
+			return result;
+		}
+
+		/// <summary>读档不经过出怪钩子，不重抽或扣预算。旧档无槽位数据时清空当前调度。</summary>
+		public static int RestoreSnapshots(object board, JArray snapshots)
+		{
+			if (board == null) return 0;
+			ClearBoard(board);
+			if (snapshots == null || snapshots.Count == 0) return 0;
+			Dictionary<int, object> byId = new Dictionary<int, object>();
+			foreach (ModZombieView z in ModSceneApi.GetZombies(board, false))
+			{
+				int id = ModSaveApi.GetEntitySaveId(z.Zombie);
+				if (id >= 0) byId[id] = z.Zombie;
+			}
+			int now = SpellSystem.GetCurrentTick(board), count = 0;
+			BoardCastBook book = new BoardCastBook();
+			foreach (JObject record in snapshots.OfType<JObject>())
+			{
+				if (!(record["slots"] is JArray slots) || !byId.TryGetValue((int?)record["entitySaveId"] ?? -1, out object zombie)) continue;
+				if (book.States.ContainsKey(zombie)) continue;
+				ZombieCastState state = new ZombieCastState { ZombieRef = new WeakReference(zombie) };
+				HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+				foreach (JObject item in slots.OfType<JObject>())
+				{
+					SpellDefinition def = MagicSpellCatalog.Get((string)item["spellId"]);
+					if (def == null || !seen.Add(def.Id)) continue;
+					int remaining = Math.Max(0, (int?)item["nextTickIn"] ?? 0);
+					state.Slots.Add(new CastSlot
+					{
+						Spell = def,
+						IntervalTicks = Math.Max(30, (int?)item["intervalTicks"] ?? 180),
+						NextTick = (int)Math.Min(int.MaxValue, (long)now + remaining)
+					});
+				}
+				if (state.Slots.Count == 0) continue;
+				book.States.Add(zombie, state);
+				count += state.Slots.Count;
+			}
+			if (count > 0) sBoards.Add(board, book);
+			return count;
+		}
+
+		/// <summary>由 MagicGameplay.OnBoardStep 调用，清理失效僵尸并驱动抽中法术的定时自动释放。</summary>
 		public static void Tick(object board)
 		{
 			if (board == null) return;
 			Initialize();
 			BoardCastBook book = sBoards.GetValue(board, _ => new BoardCastBook());
 			List<KeyValuePair<object, ZombieCastState>> snap;
-			lock (book.Gate) snap = book.States.ToList();
-			if (snap.Count == 0) return;
+			lock (book.Gate)
+			{
+				if (book.States.Count == 0) return;
+				snap = book.States.ToList();
+			}
 
 			int now = SpellSystem.GetCurrentTick(board);
 			List<object> dead = null;

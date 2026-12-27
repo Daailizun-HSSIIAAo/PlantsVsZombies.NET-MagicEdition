@@ -34,8 +34,9 @@ namespace MagicEdition
 			MagicSchools.RegisterAll();
 			// 读取/初始化进度（真实存档位于 userdata；verify 使用临时隔离路径，不污染玩家）。
 			MagicProfileStore.Reload();
-			MagicGameplay.BindEvents();
+			// 亡语绑定触发后会被移除，派系能量必须先取得死亡时的持有列表。
 			MagicFactionEnergy.Initialize();
+			MagicGameplay.BindEvents();
 			if (!verify)
 			{
 				MagicUI.Initialize();
@@ -46,7 +47,9 @@ namespace MagicEdition
 			else
 			{
 				MagicFactionEnergySelfTest.Register();
-				MagicSelfTest.RunAndWrite(dir);
+				MagicSelfTest.RegisterExternalSuite("fusion regression", MagicFusionRegressionTests.Run);
+				if (!MagicSelfTest.RunAndWrite(dir))
+					throw new InvalidOperationException("MagicEdition self-test failed. See magic_selftest_report.txt in " + dir);
 			}
 		}
 
@@ -102,7 +105,7 @@ namespace MagicEdition
 
 		public static void OnModUnloading(ModInfo theInfo)
 		{
-			try { MagicProfileStore.SyncPersistentResources(ModSceneQuery.CurrentBoard()); } catch { }
+			try { MagicGameplay.SyncProfileIfReady(ModSceneQuery.CurrentBoard()); } catch { }
 			try { MagicProfileStore.Save(); } catch { }
 			try { MagicFactionEnergy.Shutdown(); } catch { }
 			MagicGameplay.UnbindEvents();

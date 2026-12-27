@@ -11,7 +11,7 @@
 也可以手工复制：
 
 ```powershell
-Copy-Item 'D:\PlantsVsZombies.NET\DotNETPvZ_DX_PC\bin\Release\netcoreapp3.1\LAWN.dll' 'refs\LAWN.dll'
+Copy-Item 'D:\PlantsVsZombies.NET\DotNETPvZ_GL_PC\bin\Release\net10.0\LAWN.dll' 'refs\LAWN.dll'
 ```
 
 `LAWN.dll` 来自 PlantsVsZombies.NET 宿主工程（MIT，Copyright 2021 MnJS），运行时由宿主 `LAWN.exe` 提供，本 MOD 不会把它打包到输出目录。

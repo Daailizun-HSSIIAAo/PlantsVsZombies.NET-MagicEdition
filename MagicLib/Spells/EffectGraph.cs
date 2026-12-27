@@ -25,12 +25,60 @@ namespace MagicEdition.Spells
 		public EffectGraph(IEnumerable<EffectNode> theNodes) { if (theNodes != null) foreach (EffectNode n in theNodes) if (n != null) this.Nodes.Add(n); }
 		public SpellEffect ToEffect() { return new GraphEffect(this); }
 		public string ToJsonString() { return ToJson().ToString(Newtonsoft.Json.Formatting.None); }
+		// 直接在原始 JSON 上检查，保留完整路径。解析器会跳过不认识的节点，解析后已无法区分遗漏与空分支。
+		internal static bool ValidateJson(JToken token, List<string> errors)
+		{
+			int before = errors.Count;
+			void CheckNode(JToken node)
+			{
+				if (!(node is JObject o)) { errors.Add(node.Path + ": effect node must be an object"); return; }
+				string op = ((string)o["op"] ?? (string)o["type"] ?? string.Empty).Trim().ToLowerInvariant();
+				if (!sKnownOps.Contains(op)) { errors.Add(node.Path + ": unknown effect op '" + op + "'"); return; }
+				JToken target = o["target"] ?? o["at"] ?? o["query"];
+				if (target?.Type == JTokenType.String && !target.ToString().TrimStart().StartsWith("{", StringComparison.Ordinal) &&
+					!EffectGraphContext.IsKnownTargetName(target.ToString()))
+					errors.Add(target.Path + ": unknown effect target '" + target + "'");
+				switch (op)
+				{
+					case "if": case "condition":
+						CheckList(o["then"] ?? o["next"] ?? o["children"]);
+						CheckList(o["else"]);
+						break;
+					case "delay": case "loop": case "repeat":
+						CheckList(o["next"] ?? o["children"] ?? o["nodes"]);
+						break;
+					case "for_each_target": case "foreach_target": case "each_target":
+						CheckList(o["do"] ?? o["children"] ?? o["nodes"] ?? o["then"]);
+						break;
+					case "random":
+						if ((o["branches"] ?? o["options"] ?? o["cases"]) is JArray branches)
+							foreach (var branch in branches) CheckList(branch);
+						else errors.Add(o.Path + ": random requires a branch array");
+						break;
+				}
+			}
+			void CheckList(JToken list)
+			{
+				if (list == null) return;
+				if (list is JObject wrapper && (wrapper["op"] != null || wrapper["type"] != null))
+				{ CheckNode(wrapper); return; }
+				if (list is JObject group) list = group["nodes"] ?? group["next"] ?? group["children"] ?? group["effectGraph"] ?? group;
+				if (list is JArray nodes) foreach (var child in nodes) CheckNode(child);
+				else errors.Add(list.Path + ": effect node array required");
+			}
+			CheckList(token);
+			return errors.Count == before;
+		}
 		public JArray ToJson() { JArray a = new JArray(); foreach (EffectNode n in this.Nodes) a.Add(n.ToJson()); return a; }
 		public static EffectGraph FromJson(JToken token)
 		{
 			EffectGraph g = new EffectGraph();
 			JArray arr = token as JArray;
-			if (arr == null && token is JObject) { JObject o = (JObject)token; arr = (o["nodes"] ?? o["effectGraph"] ?? o["next"]) as JArray; }
+			if (arr == null && token is JObject o)
+			{
+				if (o["op"] != null || o["type"] != null) arr = new JArray(o.DeepClone());
+				else arr = (o["nodes"] ?? o["next"] ?? o["children"] ?? o["effectGraph"]) as JArray;
+			}
 			if (arr == null) return g;
 			foreach (JToken t in arr)
 			{
@@ -108,10 +156,41 @@ namespace MagicEdition.Spells
 		public Random Rng { get { return this.Spell != null ? this.Spell.Rng : new Random(0); } }
 		public float Eval(string expr, float fallback = 0f) { return FormulaEval.Float(expr, this, fallback); }
 		private readonly List<string> mTargetKeys = new List<string>();
+		private SpellTarget? mBoundTarget;
+
+		// 只保存目标变量，循环体修改的其他局部变量仍然对外层可见。
+		internal readonly struct TargetScope : IDisposable
+		{
+			private readonly EffectGraphContext context;
+			private readonly SpellTarget? previous;
+			private readonly KeyValuePair<string, float>[] values;
+
+			internal TargetScope(EffectGraphContext ctx, SpellTarget target)
+			{
+				context = ctx;
+				previous = ctx.mBoundTarget;
+				values = previous.HasValue
+					? ctx.mTargetKeys.Select(k => new KeyValuePair<string, float>(k, ctx.Variables[k])).ToArray()
+					: null;
+				ctx.BindTarget(target);
+			}
+			public void Dispose()
+			{
+				context.ClearTarget();
+				context.mBoundTarget = previous;
+				if (values == null) return;
+				foreach (var kv in values)
+				{
+					context.Variables[kv.Key] = kv.Value;
+					context.mTargetKeys.Add(kv.Key);
+				}
+			}
+		}
 		/// <summary>逐目标公式：把 target.health/maxHealth/healthPercent/friendly/hostile/faction/x/y/row/col/sunValue/tag.* 写入公式变量。</summary>
 		public void BindTarget(SpellTarget t)
 		{
 			this.ClearTarget();
+			mBoundTarget = t;
 			if (!t.IsValid) return;
 			Action<string, float> set = delegate(string k, float v) { this.Variables[k] = v; if (!this.mTargetKeys.Contains(k)) this.mTargetKeys.Add(k); };
 			set("target.health", t.Health); set("target.maxHealth", t.MaxHealth);
@@ -127,20 +206,22 @@ namespace MagicEdition.Spells
 		}
 		public void ClearTarget()
 		{
+			mBoundTarget = null;
 			for (int i = 0; i < this.mTargetKeys.Count; i++) this.Variables.Remove(this.mTargetKeys[i]);
 			this.mTargetKeys.Clear();
 		}
 		public float EvalForTarget(string expr, SpellTarget target, float fallback = 0f)
 		{
-			this.BindTarget(target);
-			try { return this.Eval(expr, fallback); }
-			finally { this.ClearTarget(); }
+			using (new TargetScope(this, target)) return this.Eval(expr, fallback);
 		}
 		public SpellTarget[] Targets(string name)
 		{
 			List<SpellTarget> list = new List<SpellTarget>();
 			if (this.Board == null) return list.ToArray();
-			string t = (name ?? "query_result").Trim().ToLowerInvariant();
+			string t = (name ?? "target").Trim().ToLowerInvariant();
+			// 缺省目标跟随循环，显式 query_result / targets 仍可读取原始目标集。
+			if ((t == "target" || t.Length == 0) && mBoundTarget.HasValue)
+				return mBoundTarget.Value.IsValid ? new[] { mBoundTarget.Value } : Array.Empty<SpellTarget>();
 			switch (t)
 			{
 				case "query_result": case "targets": case "target": case "":
@@ -262,6 +343,25 @@ namespace MagicEdition.Spells
 			this.RunNodes(gc);
 			if (gc.Stateful.Count > 0 && ctx.Cast != null) ctx.Cast.Variables[this.StateKey] = gc.Stateful;
 		}
+		internal override void OnRestore(SpellContext ctx)
+		{
+			if (Graph == null || ctx.Cast == null || TriggerMode || GetState(ctx.Cast) != null) return;
+			var vars = ctx.Cast.Variables;
+			CurseEffect curse;
+			if (vars.TryGetValue("curse.amplify", out var a) && a is float amplify &&
+				vars.TryGetValue("curse.reflect", out var r) && r is float reflect &&
+				vars.TryGetValue("curse.radius", out var d) && d is float radius)
+				curse = new CurseEffect { Amplify = amplify, ReflectRatio = reflect, ReflectRadius = radius };
+			else
+			{
+				// 旧档没有快照参数。仅恢复无条件的顶层订阅，不执行图或重新判定分支。
+				var node = Graph.Nodes.OfType<CurseNode>().FirstOrDefault();
+				if (node == null) return;
+				curse = node.Create(NewContext(ctx));
+			}
+			curse.OnRestore(ctx);
+			vars[StateKey] = new List<SpellEffect> { curse };
+		}
 		public override void OnChargeStart(SpellContext ctx)
 		{
 			// 触发式在布防阶段（OnChargeStart）只登记触发器，不执行效果节点；真正命中时由 OnFire 执行。
@@ -371,7 +471,7 @@ namespace MagicEdition.Spells
 		public static void Parse(JObject o, out string target, out SpellQuery query)
 		{
 			JToken tok = o["target"] ?? o["query"];
-			query = null; target = "query_result";
+			query = null; target = "target";
 			if (tok == null || tok.Type == JTokenType.Null) return;
 			if (tok is JObject) { query = SpellQuery.FromJson(tok); return; }
 			string s = tok.ToString().Trim();
@@ -392,7 +492,7 @@ namespace MagicEdition.Spells
 	public sealed class DamageNode : EffectNode
 	{
 		public string Amount = "10";
-		public string Target = "query_result";
+		public string Target = "target";
 		public SpellQuery Query;
 		public bool PerTarget = true;
 		public override string Op { get { return "damage"; } }
@@ -425,7 +525,7 @@ namespace MagicEdition.Spells
 	public sealed class HealNode : EffectNode
 	{
 		public string Amount = "10";
-		public string Target = "query_result";
+		public string Target = "target";
 		public SpellQuery Query;
 		public bool PerTarget = true;
 		public override string Op { get { return "heal"; } }
@@ -455,7 +555,7 @@ namespace MagicEdition.Spells
 		public string StatusId = string.Empty;
 		public string DurationTicks = "-1";
 		public string Stacks = "1";
-		public string Target = "query_result";
+		public string Target = "target";
 		public SpellQuery Query;
 		public override string Op { get { return "apply_status"; } }
 		public override void Execute(EffectGraphContext ctx)
@@ -476,10 +576,10 @@ namespace MagicEdition.Spells
 	public sealed class RemoveStatusNode : EffectNode
 	{
 		public string StatusId = string.Empty;
-		public string Target = "query_result";
+		public string Target = "target";
 		public override string Op { get { return "remove_status"; } }
 		public override void Execute(EffectGraphContext ctx) { foreach (SpellTarget t in ctx.Targets(this.Target)) if (t.IsValid) t.RemoveStatus(this.StatusId); }
-		public static RemoveStatusNode From(JObject o) { return new RemoveStatusNode { StatusId = (string)o["statusId"] ?? (string)o["id"] ?? string.Empty, Target = (string)o["target"] ?? "query_result" }; }
+		public static RemoveStatusNode From(JObject o) { return new RemoveStatusNode { StatusId = (string)o["statusId"] ?? (string)o["id"] ?? string.Empty, Target = (string)o["target"] ?? "target" }; }
 		public override JObject ToJson() { return new JObject { ["op"] = "remove_status", ["statusId"] = this.StatusId, ["target"] = this.Target }; }
 	}
 
@@ -556,7 +656,7 @@ namespace MagicEdition.Spells
 	{
 		public string Radius = "0";
 		public bool AtAim = true;
-		public string Target = "query_result";
+		public string Target = "target";
 		public override string Op { get { return "remove_obstacle"; } }
 		public override void Execute(EffectGraphContext ctx)
 		{
@@ -570,7 +670,7 @@ namespace MagicEdition.Spells
 			else if (this.AtAim && ctx.Cast != null && ctx.Cast.Aim.Valid) ctx.Board.RemoveObstacle(ctx.Cast.Aim.Row, ctx.Cast.Aim.Col);
 			else foreach (SpellTarget t in ctx.Targets(this.Target)) if (t.IsValid && t.Kind == SpellEntityKind.GridItem) t.Kill(ctx.Cast);
 		}
-		public static RemoveObstacleNode From(JObject o) { return new RemoveObstacleNode { Radius = FormulaEval.NumOrExpr(o["radius"] ?? o["r"], "0"), AtAim = (bool?)o["atAim"] ?? true, Target = (string)o["target"] ?? "query_result" }; }
+		public static RemoveObstacleNode From(JObject o) { return new RemoveObstacleNode { Radius = FormulaEval.NumOrExpr(o["radius"] ?? o["r"], "0"), AtAim = (bool?)o["atAim"] ?? true, Target = (string)o["target"] ?? "target" }; }
 		public override JObject ToJson() { return new JObject { ["op"] = "remove_obstacle", ["radius"] = this.Radius, ["atAim"] = this.AtAim, ["target"] = this.Target }; }
 	}
 
@@ -623,7 +723,7 @@ namespace MagicEdition.Spells
 	/// <summary>逐目标执行子节点：循环内可通过 target.health/target.maxHealth/target.healthPercent/target.friendly/target.hostile/target.faction/target.tag.* 等公式变量按单个目标计算。</summary>
 	public sealed class ForEachTargetNode : EffectNode
 	{
-		public string Target = "query_result";
+		public string Target = "target";
 		public SpellQuery Query;
 		public List<EffectNode> Children = new List<EffectNode>();
 		public override string Op { get { return "for_each_target"; } }
@@ -633,9 +733,8 @@ namespace MagicEdition.Spells
 			for (int i = 0; i < targets.Length; i++)
 			{
 				SpellTarget t = targets[i]; if (!t.IsValid) continue;
-				ctx.BindTarget(t);
-				try { for (int j = 0; j < this.Children.Count; j++) { try { this.Children[j].Execute(ctx); } catch (Exception ex) { SpellLogger.Warn("ForEachTarget child " + this.Children[j].Op + " exception: " + ex.Message); } } }
-				finally { ctx.ClearTarget(); }
+				using (new EffectGraphContext.TargetScope(ctx, t))
+					EffectiveChildren.Run(Children, ctx);
 			}
 		}
 		public static ForEachTargetNode From(JObject o) { ForEachTargetNode n = new ForEachTargetNode(); TargetSpec.Parse(o, out n.Target, out n.Query); n.Children = EffectNodeFactory.ParseList(o["do"] ?? o["children"] ?? o["nodes"] ?? o["then"]); return n; }
@@ -872,10 +971,15 @@ namespace MagicEdition.Spells
 		public string ReflectRatio = "0.35";
 		public string ReflectRadius = "260";
 		public override string Op { get { return "curse"; } }
-		public override void Execute(EffectGraphContext ctx)
+		internal CurseEffect Create(EffectGraphContext ctx)
 		{
 			CurseEffect e = new CurseEffect();
 			e.StatusId = this.StatusId; e.StatusTicks = FormulaEval.Int(this.StatusTicks, ctx, 220); e.Amplify = ctx.Eval(this.Amplify, 0.25f); e.ReflectRatio = ctx.Eval(this.ReflectRatio, 0.35f); e.ReflectRadius = ctx.Eval(this.ReflectRadius, 260f);
+			return e;
+		}
+		public override void Execute(EffectGraphContext ctx)
+		{
+			CurseEffect e = Create(ctx);
 			e.Apply(ctx.Spell);
 			ctx.Stateful.Add(e);
 		}

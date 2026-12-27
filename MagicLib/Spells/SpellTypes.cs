@@ -68,7 +68,7 @@ namespace MagicEdition.Spells
 		public int UpkeepAmount;
 		/// <summary>Charged：蓄能上限（满溢自动释放）；默认 3。</summary>
 		public int MaxCharges = 3;
-		/// <summary>Projectile：每 tick 移动像素、命中半径、追踪速度；目标丢失策略。</summary>
+		/// <summary>Projectile：每 tick 移动像素、命中半径、目标丢失策略。DurationTicks 指定最长飞行时间，省略时为 3600 帧。</summary>
 		public float ProjectileSpeed = 14f;
 		public float ProjectileHitRadius = 28f;
 		public ProjectileLostTargetBehavior ProjectileLostTarget = ProjectileLostTargetBehavior.Fizzle;
@@ -214,6 +214,11 @@ namespace MagicEdition.Spells
 		public string InterruptReason = string.Empty;
 		public float ProjectileX, ProjectileY, ProjectileVelocityX, ProjectileVelocityY;
 		public bool ProjectileStarted;
+		internal bool TriggerInProgress;
+		// 组合费用当前子项路径。仅结算时使用，退款凭据以可持久化的整数保存在 Variables。
+		internal string CostPath = string.Empty;
+		internal SpellCost PaidCost;
+		internal Dictionary<SpellCost, int> ResolvedCosts;
 		internal Random mRng;
 
 		public bool IsLive { get { return this.State == SpellCastState.Charging || this.State == SpellCastState.Active || this.State == SpellCastState.Dormant; } }

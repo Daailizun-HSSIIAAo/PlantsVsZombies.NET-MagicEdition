@@ -22,15 +22,8 @@ namespace MagicEdition.Gameplay
 		public const int SaveVersion = 1;
 		private const string DefaultFallbackSchool = "arcane";
 
-		private sealed class ReferenceComparer : IEqualityComparer<object>
-		{
-			public static readonly ReferenceComparer Instance = new ReferenceComparer();
-			public new bool Equals(object x, object y) { return ReferenceEquals(x, y); }
-			public int GetHashCode(object obj) { return obj != null ? RuntimeHelpers.GetHashCode(obj) : 0; }
-		}
-
 		private static readonly object sGate = new object();
-		private static readonly Dictionary<object, Dictionary<string, float>> sByBoard = new Dictionary<object, Dictionary<string, float>>(ReferenceComparer.Instance);
+		private static readonly ConditionalWeakTable<object, Dictionary<string, float>> sByBoard = new ConditionalWeakTable<object, Dictionary<string, float>>();
 		private static readonly Dictionary<string, float> sFallbackNoBoard = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
 		private static object sActiveBoard;
 		private static bool sSubscribed;
@@ -49,6 +42,17 @@ namespace MagicEdition.Gameplay
 			lock (sGate) sActiveBoard = board;
 		}
 
+		/// <summary>仅释放退出的棋盘。切关时新棋盘可能已先收到了 LevelStarted 或 LevelLoaded。</summary>
+		public static void ClearBoard(object board)
+		{
+			if (board == null) return;
+			lock (sGate)
+			{
+				sByBoard.Remove(board);
+				if (ReferenceEquals(sActiveBoard, board)) sActiveBoard = null;
+			}
+		}
+
 		/// <summary>初始化：自动注册所有已注册派系能量并订阅僵尸死亡与关卡开始/读档事件（幂等，不读取任何全局能量文件）。</summary>
 		public static void Initialize()
 		{
@@ -60,6 +64,7 @@ namespace MagicEdition.Gameplay
 					ModLevelEventApi.ZombieDied += OnZombieDied;
 					ModLevelEventApi.LevelStarted += OnLevelStarted;
 					ModLevelEventApi.LevelLoaded += OnLevelLoaded;
+					MagicGameplay.BoardExited += ClearBoard;
 					sSubscribed = true;
 				}
 			}
@@ -75,6 +80,7 @@ namespace MagicEdition.Gameplay
 					try { ModLevelEventApi.ZombieDied -= OnZombieDied; } catch { }
 					try { ModLevelEventApi.LevelStarted -= OnLevelStarted; } catch { }
 					try { ModLevelEventApi.LevelLoaded -= OnLevelLoaded; } catch { }
+					MagicGameplay.BoardExited -= ClearBoard;
 					sSubscribed = false;
 				}
 				sByBoard.Clear();
@@ -137,13 +143,7 @@ namespace MagicEdition.Gameplay
 		{
 			object key = board ?? sActiveBoard;
 			if (key == null) return sFallbackNoBoard;
-			Dictionary<string, float> map;
-			if (!sByBoard.TryGetValue(key, out map) || map == null)
-			{
-				map = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
-				sByBoard[key] = map;
-			}
-			return map;
+			return sByBoard.GetValue(key, _ => new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase));
 		}
 
 		private static void EnsureKeyUnsafe(Dictionary<string, float> map, string key)
@@ -393,17 +393,9 @@ namespace MagicEdition.Gameplay
 
 			lock (sGate)
 			{
-				object key = board ?? sActiveBoard;
-				if (key != null)
-				{
-					Dictionary<string, float> map = new Dictionary<string, float>(loaded, StringComparer.OrdinalIgnoreCase);
-					sByBoard[key] = map;
-				}
-				else
-				{
-					sFallbackNoBoard.Clear();
-					foreach (KeyValuePair<string, float> kv in loaded) sFallbackNoBoard[kv.Key] = kv.Value;
-				}
+				Dictionary<string, float> map = GetOrCreateMapUnsafe(board);
+				map.Clear();
+				foreach (KeyValuePair<string, float> kv in loaded) map[kv.Key] = kv.Value;
 			}
 			EnsureAllSchoolsRegistered(board);
 			return true;

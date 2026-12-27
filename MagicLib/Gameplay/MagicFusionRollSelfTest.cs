@@ -149,7 +149,8 @@ namespace MagicEdition.Gameplay
 						&& merged2.MaxDraws == 4 && Math.Abs(merged2.Probabilities[0] - 0.5f) < 0.001f);
 
 					// ---- FR16 跨程序集真实集成：elite_waves PostSpawnContext -> 抽取 -> 僵尸施法按法术自身 Cost 扣费（不豁免） ----
-					Type hooksT = AppDomain.CurrentDomain.GetAssemblies().Select(a => { try { return a.GetType("EliteWaves.EliteWavesPostSpawnHooks", false); } catch { return null; } }).FirstOrDefault(t => t != null);
+					ModLoader.TryGetLoadedModAssembly("elite_waves", out var provider);
+					Type hooksT = provider?.GetType("EliteWaves.EliteWavesPostSpawnHooks", false);
 					Type ctxT = hooksT != null ? hooksT.Assembly.GetType("EliteWaves.EliteWavesPostSpawnContext", false) : null;
 					ZombieSpellRollModule.ClearAllRules();
 					ZombieSpellRollModule.Initialize();
@@ -159,6 +160,13 @@ namespace MagicEdition.Gameplay
 					int originalSun = new SpellBoard(board).Sun;
 					if (ctxT != null && hooked)
 					{
+						var count = hooksT.GetProperty("Count");
+						int registered = (int)count.GetValue(null);
+						ZombieSpellRollModule.DetachEliteWaves();
+						bool detached = (int)count.GetValue(null) == registered - 1;
+						ZombieSpellRollModule.Initialize();
+						ZombieSpellRollModule.Initialize();
+						MagicSelfTest.Check("E02 detach and reconnect one live provider", detached && (int)count.GetValue(null) == registered);
 						SpellDefinition zs = MakeSpell("zcast");
 						zs.Targeting = SpellTargetingMode.None;
 						zs.UsableBy = SpellUsageFlags.Player;
@@ -240,7 +248,13 @@ namespace MagicEdition.Gameplay
 						MagicSelfTest.Check("FR16 cross-assembly hook + zombie cast pays spell's own SunCost (25/cast deducted) and is blocked when sun insufficient (no waiver) [applied=" + castApplied + ", paidOk=" + paidByDesign + ", poorBlocked=" + blockedWhenPoor + "]",
 							sys2Ret == 0 && paidByDesign && blockedWhenPoor);
 					}
-					else MagicSelfTest.Check("FR16 cross-assembly elite_waves hook registered and context type resolved", hooked && ctxT != null);
+					else if (hooksT == null && !ModLoader.IsModLoaded("elite_waves") &&
+						!Environment.GetCommandLineArgs().Contains("--magic-require-elite-waves"))
+					{
+						MagicSelfTest.Skip("FR16 elite_waves not installed (cross-assembly cast)");
+						MagicSelfTest.Skip("FR17 elite_waves not installed (spawn budget)");
+					}
+					else MagicSelfTest.Check("FR16 required elite_waves hook or context unavailable", false);
 
 					// ---- FR18 法术默认权重 SpellDefinition.Weight 与法术表权重 Weight 同时存在（相乘得到有效权重） ----
 					MagicLoadReport wr = MagicContentLoader.LoadJson("{\"spells\":[{\"id\":\"json_w\",\"name\":\"权重测试\",\"targeting\":\"point\",\"weight\":2.5,\"effects\":[{\"op\":\"damage\",\"amount\":\"5\"}]}]}", "selftest_weight", TestOwner);

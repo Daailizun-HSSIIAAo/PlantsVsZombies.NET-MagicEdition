@@ -30,6 +30,7 @@ namespace MagicEdition.Spells
 		private sealed class BoardResourceState
 		{
 			public readonly Dictionary<string, int> Values = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+			public readonly Dictionary<string, int> RegenRemainders = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
 			public int LastTick = int.MinValue;
 		}
 		private static readonly object sGate = new object();
@@ -70,7 +71,20 @@ namespace MagicEdition.Spells
 			}
 		}
 		public static ModResourceDefinition[] All() { lock (sGate) return sDefs.Values.ToArray(); }
-		public static int RemoveByOwner(string theOwnerId) { lock (sGate) return sDefs.Where(kv => string.Equals(kv.Value.OwnerId, theOwnerId, StringComparison.OrdinalIgnoreCase)).Select(kv => kv.Key).ToList().Count(k => sDefs.Remove(k)); }
+		public static int RemoveByOwner(string theOwnerId)
+		{
+			lock (sGate)
+			{
+				var ids = sDefs.Where(kv => string.Equals(kv.Value.OwnerId, theOwnerId, StringComparison.OrdinalIgnoreCase)).Select(kv => kv.Key).ToArray();
+				foreach (string id in ids)
+				{
+					sDefs.Remove(id);
+					foreach (var entry in sStates) { entry.Value.Values.Remove(id); entry.Value.RegenRemainders.Remove(id); }
+					foreach (var entry in sCapBonus) entry.Value.Remove(id);
+				}
+				return ids.Length;
+			}
+		}
 
 		private static string ResolveId(string theId)
 		{
@@ -114,7 +128,11 @@ namespace MagicEdition.Spells
 			BoardResourceState st = State(theBoard, true);
 			int max = GetMax(theBoard, d.Id);
 			int clamped = Math.Max(0, Math.Min(max, theValue));
-			lock (sGate) { st.Values[d.Id] = clamped; }
+			lock (sGate)
+			{
+				st.Values[d.Id] = clamped;
+				if (clamped >= max) st.RegenRemainders.Remove(d.Id);
+			}
 			return clamped;
 		}
 		public static int Add(object theBoard, string theId, int theDelta)
@@ -141,13 +159,13 @@ namespace MagicEdition.Spells
 		public static int Tick(object theBoard, int theTick)
 		{
 			if (theBoard == null) return 0;
-			BoardResourceState st = State(theBoard, false); if (st == null) return 0;
+			BoardResourceState st = State(theBoard, true);
 			ModResourceDefinition[] defs; lock (sGate) defs = sDefs.Values.ToArray();
 			int events = 0;
 			lock (sGate)
 			{
 				if (st.LastTick == int.MinValue) { st.LastTick = theTick; foreach (ModResourceDefinition d in defs) if (!st.Values.ContainsKey(d.Id)) st.Values[d.Id] = d.InitialValue; return 0; }
-				int delta = theTick - st.LastTick;
+				long delta = (long)theTick - st.LastTick;
 				if (delta <= 0) return 0;
 				st.LastTick = theTick;
 				foreach (ModResourceDefinition d in defs)
@@ -155,13 +173,15 @@ namespace MagicEdition.Spells
 					if (d.RegenPerTick <= 0) continue;
 					int cur; if (!st.Values.TryGetValue(d.Id, out cur)) cur = d.InitialValue;
 					int max = GetMax(theBoard, d.Id);
-					if (cur >= max) continue;
+					if (cur >= max) { st.RegenRemainders.Remove(d.Id); continue; }
 					int interval = Math.Max(1, d.RegenIntervalTicks);
-					int totalTicks = Math.Min(delta, 2000);
-					int gain = Math.Max(0, totalTicks / interval) * d.RegenPerTick;
-					if (gain == 0) continue;
-					int next = Math.Min(max, cur + gain);
-					st.Values[d.Id] = next; events++;
+					st.RegenRemainders.TryGetValue(d.Id, out int carry);
+					long elapsed = delta + carry;
+					long gain = elapsed / interval * d.RegenPerTick;
+					int next = cur + (int)Math.Min(max - cur, gain);
+					if (next == max) st.RegenRemainders.Remove(d.Id);
+					else st.RegenRemainders[d.Id] = (int)(elapsed % interval);
+					if (next > cur) { st.Values[d.Id] = next; events++; }
 				}
 			}
 			return events;
@@ -169,6 +189,17 @@ namespace MagicEdition.Spells
 		public static void ResetBoard(object theBoard)
 		{
 			if (theBoard != null) { lock (sGate) sStates.Remove(theBoard); sCapBonus.Remove(theBoard); }
+		}
+		internal static KeyValuePair<string, int>[] SnapshotRegen(object board)
+		{
+			BoardResourceState state = State(board, false);
+			lock (sGate) return state == null ? Array.Empty<KeyValuePair<string, int>>() : state.RegenRemainders.ToArray();
+		}
+		internal static void RestoreRegen(object board, string id, int ticks)
+		{
+			ModResourceDefinition def = Get(id);
+			if (def == null || ticks <= 0 || ticks >= def.RegenIntervalTicks || Get(board, id) >= GetMax(board, id)) return;
+			lock (sGate) State(board, true).RegenRemainders[def.Id] = ticks;
 		}
 		public static KeyValuePair<string,int>[] Snapshot(object theBoard)
 		{
@@ -285,6 +316,7 @@ namespace MagicEdition.Spells
 	/// <summary>公式求值上下文：属性幅度、层数、StatSystem、查询结果计数、随机源与自定义变量。</summary>
 	public sealed class SpellFormulaContext
 	{
+		internal bool ConstantsOnly;
 		public SpellContext Spell;
 		public Dictionary<string, float> Variables = new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
 		public int QueryResultCount;
@@ -426,6 +458,7 @@ namespace MagicEdition.Spells
 							// stat/var/query 需要字符串键；支持带引号或不带引号的标识符参数。
 							if (name == "stat" || name == "var" || name == "query" || name == "resource" || name == "resourcemax" || name == "resource_max" || name == "res")
 							{
+								if (this.mCtx.ConstantsOnly) throw new FormatException("requires cast context");
 								Tok a = this.Next();
 								string key = a.Kind == TokKind.String || a.Kind == TokKind.Ident ? a.Text : throw new FormatException("key expected");
 								this.Expect(TokKind.RParen);
@@ -437,6 +470,7 @@ namespace MagicEdition.Spells
 							}
 							if (name == "random")
 							{
+								if (this.mCtx.ConstantsOnly) throw new FormatException("requires cast context");
 								if (this.Match(TokKind.RParen)) return this.mCtx.Rng.NextDouble();
 								double lo = this.Logic(); this.Expect(TokKind.Comma); double hi = this.Logic(); this.Expect(TokKind.RParen);
 								return lo + (hi - lo) * this.mCtx.Rng.NextDouble();
@@ -451,6 +485,7 @@ namespace MagicEdition.Spells
 						}
 						if (name == "pi") return Math.PI;
 						if (name == "e") return Math.E;
+						if (this.mCtx.ConstantsOnly) throw new FormatException("requires cast context");
 												float var; if (this.mCtx.Variables.TryGetValue(t.Text, out var)) return var;
 						ModStatDefinition sd = StatSystem.GetStat(t.Text); if (sd != null) return StatSystem.Compute(this.mCtx.Spell != null ? this.mCtx.Spell.TheBoard : null, t.Text, sd.BaseValue);
 						if (string.Equals(t.Text, "targets", StringComparison.OrdinalIgnoreCase) && this.mCtx.Spell != null) return this.mCtx.Spell.Cast.Targets.Count;
