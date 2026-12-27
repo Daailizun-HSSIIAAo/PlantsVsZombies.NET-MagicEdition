@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>netcoreapp3.1</TargetFramework>
+    <TargetFramework>net10.0</TargetFramework>
+    <LawnReference Condition="'$(LawnReference)' == ''">$(MSBuildThisFileDirectory)refs\LAWN.dll</LawnReference>
     <AssemblyName>MagicEdition</AssemblyName>
     <RootNamespace>MagicEdition</RootNamespace>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
@@ -18,7 +19,7 @@
   <ItemGroup>
     <ProjectReference Include="MagicLib\MagicLib.csproj" />
     <Reference Include="LAWN">
-      <HintPath>refs\LAWN.dll</HintPath>
+      <HintPath>$(LawnReference)</HintPath>
       <Private>false</Private>
     </Reference>
     <PackageReference Include="Newtonsoft.Json" Version="13.0.1" ExcludeAssets="runtime" />

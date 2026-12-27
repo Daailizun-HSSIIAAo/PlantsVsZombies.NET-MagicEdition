@@ -111,6 +111,7 @@ namespace MagicEdition.Spells
 		public static MagicLoadReport LoadJson(string json, string source = "inline", string ownerId = null)
 		{
 			MagicLoadReport report = new MagicLoadReport { Source = source };
+			string previousLocaleOwner = sLocOwner;
 			try
 			{
 				JObject root = JObject.Parse(json);
@@ -119,9 +120,14 @@ namespace MagicEdition.Spells
   Migrate(root, ref version);
   report.SchemaVersion = version;
   MagicSchemaAudit.AuditFields(root, MagicSchemaAudit.RootFields, "root", report);
-				// 内容归属透传：显式参数优先，其次 JSON 根 owner；空则维持 magic_edition 历史行为。
-				string contentOwner = !string.IsNullOrWhiteSpace(ownerId) ? ownerId.Trim() : ((string)root["owner"] ?? string.Empty).Trim();
-				string locOwner = string.IsNullOrWhiteSpace(contentOwner) ? MagicContent.Owner : contentOwner;
+				// 归属优先级：显式参数、文件声明、调用者、魔法版。所有下游注册器共享同一作用域。
+				string contentOwner = !string.IsNullOrWhiteSpace(ownerId) ? ownerId.Trim() :
+					((string)root["owner"] ?? (string)root["contentOwner"] ?? string.Empty).Trim();
+				var caller = ModContext.ResolveOwner(System.Reflection.Assembly.GetCallingAssembly());
+				if (contentOwner.Length == 0) contentOwner = caller?.Id;
+				if (string.IsNullOrWhiteSpace(contentOwner) || contentOwner == "unknown") contentOwner = MagicContent.Owner;
+				using var scope = ModContext.Activate(new ModOwner(contentOwner, contentOwner, caller?.Assembly));
+				string locOwner = contentOwner;
 				sLocOwner = locOwner;
 				JObject inlineLocale = root["locale"] as JObject;
 				if (inlineLocale != null) { int locAdded = MagicLoc.LoadTableForOwner(inlineLocale, locOwner); if (locAdded == 0) report.Warnings.Add("locale: empty or invalid translation table"); }
@@ -290,6 +296,9 @@ namespace MagicEdition.Spells
 						catch (Exception ex) { report.Errors.Add("status: " + ex.Message); }
 					}
 				}
+				// 资源和状态已经就位，先解析全部引用，不把错误定义发布到注册表。
+				var invalid = new HashSet<JToken>();
+				ValidateCrossReferences(root, report, invalid);
 				// 3) 元素反应
 				JArray reactions = root["reactions"] as JArray;
 				if (reactions != null)
@@ -304,8 +313,9 @@ namespace MagicEdition.Spells
 							JObject outcome = o["outcome"] as JObject;
 							if (outcome != null) rule.Outcome = new ReactionOutcome { Id = Str(outcome, "id", "reaction"), Name = Loc(outcome["name"], "反应"), Description = Loc(outcome["description"], string.Empty), ConsumeTags = Bool(outcome, "consumeTags", true) };
 							else rule.Outcome = new ReactionOutcome { Id = "reaction", Name = Loc(o["name"], "元素反应"), Description = Loc(o["description"], string.Empty), ConsumeTags = true };
-							EffectGraph graph = EffectGraph.FromJson(o["effectGraph"] ?? o["effects"]);
-							foreach (string badOp in graph.UnknownOps) report.Errors.Add("reaction " + rule.Id + " unknown effect op '" + badOp + "'");
+							JToken sourceGraph = o["effectGraph"] ?? o["effects"];
+							if (invalid.Contains(t) || (sourceGraph != null && !EffectGraph.ValidateJson(sourceGraph, report.Errors))) continue;
+							EffectGraph graph = EffectGraph.FromJson(sourceGraph);
 							rule.Effect = graph.ToEffect();
 							ReactionRegistry.RegisterReaction(rule); report.Reactions++;
 						}
@@ -318,8 +328,17 @@ namespace MagicEdition.Spells
 				{
 					foreach (JToken t in spells)
 					{
-						try { SpellDefinition def = ParseSpell(t as JObject, report); if (def != null) { if (!string.IsNullOrEmpty(contentOwner)) def.OwnerId = contentOwner; MagicSpellCatalog.Register(def); report.Spells++; } }
-						catch (Exception ex) { report.Errors.Add("spell[" + (t["id"] != null ? t["id"].ToString() : "?") + "]: " + ex.Message); }
+						try
+						{
+							if (!(t is JObject o)) { report.Errors.Add(t.Path + ": spell object required"); continue; }
+							int before = report.Errors.Count;
+							SpellDefinition def = ParseSpell(o, report);
+							if (invalid.Contains(t) || def == null || report.Errors.Count != before) continue;
+							def.OwnerId = contentOwner;
+							MagicSpellCatalog.Register(def);
+							report.Spells++;
+						}
+						catch (Exception ex) { report.Errors.Add(t.Path + ": " + ex.Message); }
 					}
 				}
 				// 5) 形态级法术绑定：每个植物形态最多 1 个主动 + 多个被动；僵尸/子弹/物品等其他对象仅被动。
@@ -367,9 +386,9 @@ namespace MagicEdition.Spells
 						catch (Exception ex) { report.Errors.Add("attachment: " + ex.Message); }
 					}
 				}
-				ValidateCrossReferences(root, report);
 			}
 			catch (Exception ex) { report.Errors.Add("root: " + ex.Message); }
+			finally { sLocOwner = previousLocaleOwner; }
 			try { SpellFusion.RefreshInferredPowers(); } catch (Exception ex) { SpellLogger.Warn("RefreshInferredPowers after JSON load failed: " + ex.Message); }
 			return report;
 		}
@@ -524,7 +543,8 @@ namespace MagicEdition.Spells
 			if (def.CastTimeTicks <= 0 && lc.Mode == SpellLifecycleMode.CastTime) def.CastTimeTicks = Math.Max(1, lc.DelayedTicks);
 			def.CastRangeTiles = Int(o, "castRangeTiles", -1);
 			def.CooldownTicks = Int(o, "cooldownTicks", 0);
-			def.ChargeBankMax = Int(o, "chargesMax", 0); def.ChargeInitial = Int(o, "chargesInitial", -1);
+			def.ChargeBankMax = Int(o, "chargesMax", Int(o, "chargeBankMax", 0));
+			def.ChargeInitial = Int(o, "chargesInitial", Int(o, "initialCharges", -1));
 			def.DeckCost = Math.Max(1, Int(o, "deckCost", 1)); def.UnlockCost = Math.Max(0, Int(o, "unlockCost", 0));
 			def.StartsUnlocked = Bool(o, "startsUnlocked", false); def.UnlockHint = Loc(o["unlockHint"], string.Empty);
 			// 只有玩家可用的法术才允许自行设定解锁条件；其他对象绑定的法术忽略任何 unlock 配置，遇到并使用后自动解锁。
@@ -650,6 +670,7 @@ namespace MagicEdition.Spells
 			// 效果图
 			JToken eg = o["effectGraph"] ?? o["effects"];
 			if (eg == null) throw new InvalidOperationException("effectGraph required");
+			if (!EffectGraph.ValidateJson(eg, report.Errors)) return null;
 			EffectGraph graph = EffectGraph.FromJson(eg);
 			foreach (string badTarget in graph.UnknownTargets()) report.Errors.Add("spell " + def.Id + " unknown effect target '" + badTarget + "'");
 			foreach (string badOp in graph.UnknownOps) report.Errors.Add("spell " + def.Id + " unknown effect op '" + badOp + "'");
@@ -820,7 +841,7 @@ namespace MagicEdition.Spells
 		/// 第二遍全量交叉校验（所有定义加载完毕之后执行）：
 		/// 1) 本文件内资源 Id / 状态 Id 重复定义报告；2) 所有效果/成本/公式里的资源与状态引用必须能在注册表解析。
 		/// </summary>
-		internal static void ValidateCrossReferences(JObject root, MagicLoadReport report)
+		internal static void ValidateCrossReferences(JObject root, MagicLoadReport report, HashSet<JToken> invalid = null)
 		{
 			if (root == null || report == null) return;
 			int resourceRefs = 0, statusRefs = 0;
@@ -834,8 +855,15 @@ namespace MagicEdition.Spells
 			System.Text.RegularExpressions.Regex resFormula = new System.Text.RegularExpressions.Regex(@"(?:resource|resourceMax|res)\s*\(\s*['""]([^'""]+)['""]\s*\)", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
 			foreach (JObject o in root.DescendantsAndSelf().OfType<JObject>())
 			{
-				string context = "pass2 " + (o["id"] != null ? o["id"].ToString() : (o["op"] != null ? o["op"].ToString() : "entry"));
+				int before = report.Errors.Count;
+				string context = "pass2 " + o.Path;
+				string op = Str(o, "op", Str(o, "type", string.Empty)).Trim().ToLowerInvariant();
 				JProperty st = o.Property("statusId", StringComparison.OrdinalIgnoreCase);
+				if (st == null && (op == "apply_status" || op == "applystatus" || op == "remove_status" || op == "removestatus"))
+				{
+					st = o.Property("id", StringComparison.OrdinalIgnoreCase);
+					if (st == null || string.IsNullOrWhiteSpace(st.Value.ToString())) report.Errors.Add(context + " status op missing status id");
+				}
 				if (st != null && st.Value.Type == JTokenType.String)
 				{
 					string id = st.Value.ToString().Trim();
@@ -847,10 +875,15 @@ namespace MagicEdition.Spells
 						if (!ok) report.Errors.Add(context + " unresolved status reference '" + id + "'");
 					}
 				}
-				string op = Str(o, "op", string.Empty).Trim().ToLowerInvariant();
 				string rid = string.Empty;
 				JProperty rp = o.Property("resourceId", StringComparison.OrdinalIgnoreCase);
 				if (rp != null && rp.Value.Type == JTokenType.String) rid = rp.Value.ToString().Trim();
+				if (o.Parent?.Parent is JProperty group && group.Name == "resources" && group.Parent?.Parent is JProperty section && section.Name == "cost")
+				{
+					rid = Str(o, "id", string.Empty).Trim();
+					if (rid.Length == 0) report.Errors.Add(context + " cost missing resource id");
+					if (rid.ToLowerInvariant() is "sun" or "health" or "charge" or "charges") rid = string.Empty;
+				}
 				if (rid.Length == 0 && (op == "add_resource" || op == "gain_resource" || op == "add_mana" || op == "spend_resource" || op == "consume_resource" || op == "spend_mana"))
 				{
 					JProperty r2 = o.Property("resource", StringComparison.OrdinalIgnoreCase) ?? o.Property("id", StringComparison.OrdinalIgnoreCase);
@@ -873,6 +906,11 @@ namespace MagicEdition.Spells
 						resourceRefs++;
 						if (ResourceRegistry.Get(id) == null) report.Errors.Add(context + " unresolved resource formula reference '" + id + "'");
 					}
+				}
+				if (invalid != null && report.Errors.Count != before)
+				{
+					foreach (JToken ancestor in o.AncestorsAndSelf())
+						if (ancestor.Parent == root["spells"] || ancestor.Parent == root["reactions"]) { invalid.Add(ancestor); break; }
 				}
 			}
 			// 两遍校验统计仅进入警告日志，不污染游戏内正常加载。

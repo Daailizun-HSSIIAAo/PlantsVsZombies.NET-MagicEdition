@@ -30,7 +30,10 @@ namespace MagicEdition.Spells
 		public float ReflectRadius = 260f;
 		private const string StateVar = "__curse_state";
 
-		public override void Apply(SpellContext ctx)
+		public override void Apply(SpellContext ctx) => Bind(ctx, true);
+		internal override void OnRestore(SpellContext ctx) => Bind(ctx, false);
+
+		private void Bind(SpellContext ctx, bool applyStatus)
 		{
 			if (ctx.Cast == null) return;
 			CurseState state;
@@ -38,6 +41,7 @@ namespace MagicEdition.Spells
 			if (ctx.Cast.Variables.TryGetValue(StateVar, out existing) && existing is CurseState && ((CurseState)existing).Active)
 			{
 				state = (CurseState)existing;
+				if (!applyStatus) return;
 				for (int i = 0; i < ctx.Cast.Targets.Count; i++)
 				{
 					SpellTarget t = ctx.Cast.Targets[i];
@@ -49,12 +53,15 @@ namespace MagicEdition.Spells
 			}
 			state = new CurseState { Active = true, Cast = ctx.Cast, Board = ctx.Cast.BoardObject };
 			ctx.Cast.Variables[StateVar] = state;
+			ctx.Cast.Variables["curse.amplify"] = Amplify;
+			ctx.Cast.Variables["curse.reflect"] = ReflectRatio;
+			ctx.Cast.Variables["curse.radius"] = ReflectRadius;
 			for (int i = 0; i < ctx.Cast.Targets.Count; i++)
 			{
 				SpellTarget t = ctx.Cast.Targets[i];
 				if (!t.IsValid || !t.CanStatus) continue;
 				state.TargetKeys.Add(CurseEffect.KeyOf(t));
-				t.ApplyStatus(this.StatusId, this.StatusTicks, 1, ctx.Cast);
+				if (applyStatus) t.ApplyStatus(this.StatusId, this.StatusTicks, 1, ctx.Cast);
 			}
 			if (state.TargetKeys.Count == 0) { state.Active = false; return; }
 			float amplify = this.Amplify;

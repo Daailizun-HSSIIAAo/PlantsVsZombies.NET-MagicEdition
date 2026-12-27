@@ -168,11 +168,11 @@ namespace MagicEdition.Spells
 		{
 			lock (sGate)
 			{
-				if (!sBound) return;
 				sBound = false;
 				sDirtyBoards.Clear();
 			}
 			try { SpellBindings.BindingAdded -= OnBindingAdded; } catch { }
+			ClearAllRecipes();
 		}
 
 		public static void ClearBoard(object board)
@@ -202,14 +202,6 @@ namespace MagicEdition.Spells
 			if (string.IsNullOrWhiteSpace(r.Id)) r.Id = r.OwnerId + ":" + string.Join("+", r.Materials.ToArray()) + "=" + r.ResultSpellId;
 
 			EnsureSchool();
-			SpellDefinition resultDef = MagicSpellCatalog.Get(r.ResultSpellId);
-			if (resultDef != null)
-			{
-				resultDef.SchoolId = SchoolId;
-				resultDef.FusionOnly = true;
-			}
-			else SpellLogger.Warn("SpellFusion recipe " + r.Id + " result spell not in catalog yet: " + r.ResultSpellId);
-
 			lock (sGate)
 			{
 				sRecipes[r.Id] = new RecipeEntry { Recipe = r, Sequence = ++sNextSequence };
@@ -272,39 +264,56 @@ namespace MagicEdition.Spells
 		}
 
 		// ================= 合成产物法强自动推断 =================
-		private static readonly HashSet<string> sInferredResultIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+		// 按定义对象保留声明值。同一 Id 在热重载后可能对应另一份声明。
+		private sealed class ProductDeclaration
+		{
+			public string SchoolId;
+			public bool FusionOnly;
+			public float Power;
+		}
+		private static readonly Dictionary<SpellDefinition, ProductDeclaration> sProducts = new Dictionary<SpellDefinition, ProductDeclaration>();
 
 		/// <summary>
-		/// 刷新所有合成产物的自动推断法强：仅处理未显式设定法强（HasExplicitPower == false）的产物；
+		/// 同步合成产物派系与直选限制，仅对未显式设定法强（HasExplicitPower == false）的产物推断法强。
 		/// 产物法强 = 各原料有效法强的乘积 × 原料数量对应的默认抽取倍率（ZombieSpellRollModule.GetCostMultiplier(null, 原料数 - 1)：2 个 ×1.5、3 个 ×2.25、4 个 ×3.375……）。
 		/// 若某原料也是未显式设定法强的合成产物，则先递归推断该原料的法强（含环状配方保护）。
 		/// </summary>
 		public static void RefreshInferredPowers()
 		{
-			List<SpellFusionRecipe> recipes;
-			lock (sGate) recipes = sRecipes.Values.OrderBy(e => e.Sequence).Select(e => e.Recipe.Clone()).ToList();
-			Dictionary<string, SpellFusionRecipe> byResult = BuildFirstRecipeMap(recipes);
 			lock (sGate)
 			{
-				foreach (string oldId in sInferredResultIds.ToList())
+				if (sRecipes.Count == 0 && sProducts.Count == 0) return;
+				// 配方允许先于内容注册。第一次能解析短 Id 时将其固定为带归属的完整 Id。
+				List<SpellFusionRecipe> recipes = sRecipes.Values.OrderBy(e => e.Sequence).Select(e => e.Recipe).ToList();
+				foreach (SpellFusionRecipe r in recipes)
 				{
-					if (byResult.Keys.Any(k => string.Equals(MagicSpellCatalog.Get(k)?.Id, oldId, StringComparison.OrdinalIgnoreCase))) continue;
-					SpellDefinition d = MagicSpellCatalog.Get(oldId);
-					if (d != null && !d.HasExplicitPower) d.SetInferredPower(1f); // 配方移除且仍非显式设定：先回退默认 1，再参与其他产物重算
-					sInferredResultIds.Remove(oldId);
+					r.ResultSpellId = CanonicalSpellId(r.ResultSpellId);
+					for (int i = 0; i < r.Materials.Count; i++) r.Materials[i] = CanonicalSpellId(r.Materials[i]);
+				}
+				sLoadoutCacheVersion = -1;
+				Dictionary<string, SpellFusionRecipe> byResult = BuildFirstRecipeMap(recipes);
+				// 先还原已撤销或被替换的产物，以便其他配方立即按原料的原始法强计算。
+				foreach (SpellDefinition old in sProducts.Keys.ToArray())
+				{
+					if (byResult.ContainsKey(old.Id) && ReferenceEquals(MagicSpellCatalog.Get(old.Id), old)) continue;
+					ProductDeclaration original = sProducts[old];
+					old.SchoolId = original.SchoolId;
+					old.FusionOnly = original.FusionOnly;
+					if (!old.HasExplicitPower) old.SetInferredPower(original.Power);
+					sProducts.Remove(old);
+				}
+				foreach (KeyValuePair<string, SpellFusionRecipe> kv in byResult)
+				{
+					SpellDefinition def = MagicSpellCatalog.Get(kv.Key);
+					if (def == null) continue;
+					if (!sProducts.ContainsKey(def))
+						sProducts.Add(def, new ProductDeclaration { SchoolId = def.SchoolId, FusionOnly = def.FusionOnly, Power = def.Power });
+					def.SchoolId = SchoolId;
+					def.FusionOnly = true;
+					if (!def.HasExplicitPower)
+						def.SetInferredPower(ComputeInferredFromRecipe(kv.Value, byResult, new HashSet<string>(StringComparer.OrdinalIgnoreCase)));
 				}
 			}
-			HashSet<string> currentIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-			foreach (KeyValuePair<string, SpellFusionRecipe> kv in byResult)
-			{
-				SpellDefinition resultDef = MagicSpellCatalog.Get(kv.Key);
-				if (resultDef == null) continue;
-				currentIds.Add(resultDef.Id);
-				if (resultDef.HasExplicitPower) continue; // 显式设定的法强优先，不覆盖
-				float inferred = ComputeInferredFromRecipe(kv.Value, byResult, new HashSet<string>(StringComparer.OrdinalIgnoreCase));
-				resultDef.SetInferredPower(inferred);
-			}
-			lock (sGate) foreach (string id in currentIds) sInferredResultIds.Add(id);
 		}
 
 		/// <summary>按配方计算某合成产物的推断法强（无论该产物是否显式设定过法强；无对应配方则返回其当前 Power）。</summary>
@@ -437,7 +446,7 @@ namespace MagicEdition.Spells
 			{
 				if (sLoadoutCacheVersion == sVersion && sLoadoutCache.TryGetValue(1, out SpellFusionRecipe[] cached)) return cached;
 				SpellFusionRecipe[] arr = sRecipes.Values
-					.Where(e => e.Recipe.EnableOnLoadout && e.Recipe.Materials.Count >= 2)
+					.Where(e => e.Recipe.EnableOnLoadout && e.Recipe.Materials.Count >= 2 && MagicSpellCatalog.Get(e.Recipe.ResultSpellId) != null)
 					.OrderByDescending(e => e.Recipe.Materials.Count)
 					.ThenByDescending(e => e.Sequence)
 					.Select(e => e.Recipe.Clone())
@@ -461,7 +470,7 @@ namespace MagicEdition.Spells
 			lock (sGate) sDirtyBoards.Add(board);
 		}
 
-		/// <summary>由 MagicGameplay.OnUpdateFrame 在 SpellBindings.Tick(board) 之后调用；仅处理有新增绑定的棋盘。</summary>
+		/// <summary>由 MagicGameplay.OnBoardStep 在 SpellBindings.Tick(board) 之后调用，仅处理有新增绑定的棋盘。</summary>
 		public static void Tick(object board)
 		{
 			if (board == null) return;
@@ -505,19 +514,19 @@ namespace MagicEdition.Spells
 						List<int> picked = PickMaterialSubset(group, recipe.Materials);
 						if (picked == null) continue;
 						SpellDefinition resultDef = MagicSpellCatalog.Get(recipe.ResultSpellId);
-						if (resultDef == null || !resultDef.IsActive) break;
+						if (resultDef == null || !resultDef.IsActive) continue;
 
-						SpellBindingOptions firstOpt = group[picked[0]].Options;
+						SpellBindingOptions opt = SpellBindings.CloneOptions(group[picked[0]].Options);
+						// 合成产物使用自己的恢复键，默认由快照重建，不调用原料专用的持久化工厂。
+						if (opt.PersistAcrossSave && !string.IsNullOrEmpty(opt.PersistId))
+							opt.PersistId = "magic_edition:fusion:" + recipe.Id;
 						SpellTarget target = group[picked[0]].Target;
-						HashSet<long> removedIds = new HashSet<long>();
-						foreach (int idx in picked) { SpellBindings.Remove(board, group[idx].Id); removedIds.Add(group[idx].Id); }
 
 						SpellBindingHandle handle = null;
 						if (resultDef.EffectiveActivation == SpellActivationMode.Active)
-							handle = SpellBindings.BindActive(board, target, resultDef, SpellBindings.CloneOptions(firstOpt));
+							handle = SpellBindings.BindActive(board, target, resultDef, opt);
 						else
 						{
-							SpellBindingOptions opt = SpellBindings.CloneOptions(firstOpt);
 							// 被动产物合并所有参与合成材料绑定的触发器：例如 尸界唤生(Death) + 小鬼闹市(Interval 600t) -> 僵尸闹市(Death | Interval 600t)。
 							bool hasInterval = (opt.Triggers & SpellBindingTriggers.Interval) != 0 && opt.IntervalTicks > 0;
 							for (int pi = 1; pi < picked.Count; pi++)
@@ -543,16 +552,16 @@ namespace MagicEdition.Spells
 							}
 							handle = SpellBindings.Bind(board, target, resultDef, opt);
 						}
-						if (handle != null)
-						{
-							GrantProduct(resultDef.Id);
-							fusedTotal++; localFusions++;
-							// 把新绑定也加入当前组快照，支持链式继续合成（受 localFusions 上限保护）。
-							SpellBindings.SpellBindingDetail[] after = SpellBindings.GetBindingDetails(board);
-							SpellBindings.SpellBindingDetail addedDetail = after.FirstOrDefault(x => x != null && x.Id == handle.BindingId);
-							group.RemoveAll(d => removedIds.Contains(d.Id));
-							if (addedDetail != null) group.Add(addedDetail);
-						}
+						if (handle == null) continue;
+						HashSet<long> removedIds = new HashSet<long>();
+						foreach (int idx in picked) { SpellBindings.Remove(board, group[idx].Id); removedIds.Add(group[idx].Id); }
+						GrantProduct(resultDef.Id);
+						fusedTotal++; localFusions++;
+						// 把新绑定也加入当前组快照，支持链式继续合成（受 localFusions 上限保护）。
+						SpellBindings.SpellBindingDetail[] after = SpellBindings.GetBindingDetails(board);
+						SpellBindings.SpellBindingDetail addedDetail = after.FirstOrDefault(x => x != null && x.Id == handle.BindingId);
+						group.RemoveAll(d => removedIds.Contains(d.Id));
+						if (addedDetail != null) group.Add(addedDetail);
 						changed = true;
 						break;
 					}

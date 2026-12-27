@@ -9,7 +9,7 @@ PlantsVsZombies.NET 的数据驱动法术系统 MOD。仓库分为两部分：
   提供 `spells.json` / `loc.json` 数据入口与 MOD 生命周期接线。**当前不内置任何示例法术**，
   由开发者自行加入；历史 18 个示例法术完整备份在 `Backup/ExampleSpells/`。
 
-运行需要 PlantsVsZombies.NET 宿主（.NET Core 3.1，提供 `LAWN.dll` / `LAWN.exe`
+运行需要 PlantsVsZombies.NET 宿主（.NET 10，提供 `LAWN.dll` / `LAWN.exe`
 与通用 MOD API），本仓库不含宿主源码或原版游戏素材。
 
 ---
@@ -18,17 +18,31 @@ PlantsVsZombies.NET 的数据驱动法术系统 MOD。仓库分为两部分：
 
 ### 1.1 安装与构建
 
-前置：已有一份可运行的 PlantsVsZombies.NET 宿主（例如 `D:\PlantsVsZombies.NET`），
-并已构建出 `DotNETPvZ_DX_PC\bin\Release\netcoreapp3.1\LAWN.exe` / `LAWN.dll`。
+目标框架为 .NET 10。安装脚本会刷新 `refs/LAWN.dll`，优先使用 GL 的跨平台程序集。第三方 MOD 若需要共享法术注册表，在 `mod.json` 中添加 `"dependencies": ["magic_edition"]`，按实际情况与原有依赖合并。档案被占用或损坏时本次会话保护原文件，解除占用或恢复备份后重新载入。
+
+请先升级并构建 .NET 10 版 PlantsVsZombies.NET 宿主。不要将新版魔法版安装到 .NET Core 3.1 运行目录。确认新版运行目录中有 `LAWN.exe` 和 `LAWN.dll`。
 宿主 DX / GL 构建会自动运行 `tools\ModHooksGen` 注入动态 Hook 桥并生成
 `artifacts\mod_hooks_catalog.json`（`--mod-verify` 会执行注入后的动态桥自检）。
+在本仓库根目录执行以下命令，选择一种安装范围即可。
 
 ```powershell
-# 在本仓库根目录执行：从宿主复制 LAWN.dll 到 refs/，构建并部署到 DX / GL 的
-# bin\Release\netcoreapp3.1\Mods\魔法版
+# 指定宿主根目录，部署到已构建的 DX 和 GL 运行目录
 .\install.ps1 -GameRoot 'D:\PlantsVsZombies.NET'
-# 省略 -GameRoot 时自动探测同级目录的 PlantsVsZombies.NET
+# 只部署到指定的 DX 运行目录
+.\install.ps1 -GameRoot 'D:\PlantsVsZombies.NET\DotNETPvZ_DX_PC\bin\Release\net10.0-windows'
 ```
+
+省略 `-GameRoot` 时，脚本从同级的 `PlantsVsZombies.NET` 等候选目录和当前目录向上探测宿主。
+安装目标是每个运行目录下的 `Mods\魔法版`。
+
+**更新时默认保留本地修改。** 脚本用 `.magic-edition-content.json` 记录已部署的文件哈希。
+对 `mod.json`、`spells.json`、`loc.json` 和 `art/` 中的发行文件，脚本补齐缺失文件，
+更新未改动的旧版本。遇到本地修改，或旧安装没有清单且同名文件内容不同，脚本保留现有文件。
+DLL 等构建产物照常更新，目录中的额外文件保留。
+
+确需用发行内容覆盖本地修改时，给安装命令加 `-OverwriteContent`。脚本先将要替换的本地文件
+按相对路径备份到 `<运行目录>\MagicEdition-backups\<时间戳和唯一标识>`，校验通过后再覆盖。
+在仓库根目录运行 `.\tests\Install.Tests.ps1` 可用临时目录和模拟宿主验证安装、更新和备份。
 
 - `refs/LAWN.dll` 为本机编译引用，已加入 `.gitignore`，不会提交；换机器后重新执行
   `install.ps1` 会自动准备。
@@ -40,17 +54,24 @@ PlantsVsZombies.NET 的数据驱动法术系统 MOD。仓库分为两部分：
 
 ### 1.2 自检
 
-在宿主执行目录内运行：
+在 DX 宿主运行目录中用 `--mod-verify` 执行无头自检。
 
 ```powershell
-cd 'D:\PlantsVsZombies.NET\DotNETPvZ_DX_PC\bin\Release\netcoreapp3.1'
-.\LAWN.exe --mod-verify       # 宿主与全部 MOD 自检
-.\LAWN.exe --magic-selftest   # 魔法版专项自检
+cd 'D:\PlantsVsZombies.NET\DotNETPvZ_DX_PC\bin\Release\net10.0-windows'
+.\LAWN.exe --mod-verify
+# 需要验证精英波次联动时，先启用 elite_waves，再运行
+.\LAWN.exe --mod-verify --magic-require-elite-waves
 ```
 
-当前结果：`--mod-verify` PASS，`--magic-selftest` **305 passed, 0 failed**（自检通过
-`MagicLib/Tests/Fixtures/` 中嵌入的历史示例法术夹具运行，不向实际游戏注册任何示例法术）。
-报告输出至 `mod_verify_report.txt` 与 `Mods\魔法版\magic_selftest_report.txt`。
+默认情况下，未加载 `elite_waves` 时相关联动用例标记为 `SKIP`。
+加上 `--magic-require-elite-waves` 后，缺少联动模块或钩子会导致自检失败。
+魔法版使用隔离的临时档案和 `MagicLib/Tests/Fixtures/` 中的示例法术，正常游戏不会加载这些示例。
+请查看本次生成的宿主报告 `mod_verify_report.txt` 和魔法版报告 `Mods\魔法版\magic_selftest_report.txt`。
+魔法版自检失败或报告写入失败时，宿主会收到加载错误。
+
+如果其他 MOD 通过 `ZombieTakeDamage` 前置钩子调整伤害，固定数值用例会临时对自建测试僵尸使用原始伤害。
+自检结束前会移除临时钩子，单独比较宿主在测试前后和魔法施法时的实际扣血，结果写入报告的
+`External damage integration` 行。这个检查假设同种目标受到相同基础伤害时的倍率稳定。
 内容加载有错误时会在启动时自动弹出诊断面板，也可用 **F8** 手动开关。
 
 ### 1.3 游戏内操作
@@ -65,14 +86,15 @@ cd 'D:\PlantsVsZombies.NET\DotNETPvZ_DX_PC\bin\Release\netcoreapp3.1'
   法术时才渲染该派系卡槽**（其它模式仅过滤空派系与隐藏载体）。左侧法术网格连续纵向滚动；
   右侧详情显示大图、名称、派系、介绍、消耗、冷却、目标类型与解锁进度。未解锁法术显示
   `?` 占位，不泄露名称、图片与介绍。
-- **选择模式**：点击法术按钮切换是否带入（`✓` 标记），配置保存在进度存档。非玩家可用
-  法术不可选入。
+- **选择模式**下点击法术按钮切换是否带入（`✓` 标记），也可点击底部槽位移除。
+  清空配置后重启仍为空。非玩家可用法术不可选入。
 - **释放模式**：单页展示本关已带入的法术，不打开详情。无目标法术点击即释放；
   需要位置或目标的法术进入选点/选目标叠层，实时高亮棋子、实体与范围圈，并显示当前
   不可释放的原因。点击位置/目标释放；右上角「✕ 取消选择」按钮支持触摸/点击，桌面另支持
   右键 / B / Esc 取消。
 - 左下角「专属」「排序」弹出菜单提供使用归属筛选与排序（解锁在前、字母正序、专属排序）。
-- 法术书打开时暂停游戏；进入手动选点/选目标叠层或成功释放后关闭法术书，恢复游戏。
+- 法术书打开时暂停棋盘模拟，冷却、引导、延迟效果和自动施法都暂停计时。
+  进入手动选点或成功释放后关闭法术书，恢复游戏。
 - 关卡内右下角按钮仅在可操作阶段且存在可释放法术时显示；通关奖励界面与不可交互阶段隐藏。
 
 ---
@@ -112,6 +134,10 @@ cd 'D:\PlantsVsZombies.NET\DotNETPvZ_DX_PC\bin\Release\netcoreapp3.1'
 点，跨关卡保留）、6 种状态（灼烧、中毒、霜冻、诅咒、麻痹、守护）和 3 种反应（融化、超导、
 超载，同实体冷却 30~40t，每棋盘每 tick 最多 12 次触发，递归深度上限 4）。开发者可按需
 修改或扩充。
+
+战斗时间跟随棋盘的 `UpdateGameObjects`，每完成一次模拟推进一个 tick。选卡和暂停期间的
+界面刷新不计入战斗时间，恢复后也不会补算。各资源独立累计回复进度，满值时不积攒额外回复。
+只有已完成开局初始化或读档的棋盘才能回写跨关卡资源。
 
 ---
 
@@ -188,6 +214,8 @@ cd 'D:\PlantsVsZombies.NET\DotNETPvZ_DX_PC\bin\Release\netcoreapp3.1'
 
 - 已移除法术等级设定（无 `MaxLevel`、`AutoCastLevel`、`SpellCast.Level`、`SpellBindingOptions.Level`，公式中也不再提供 `level` 变量）；所有法术按固定数值或其自身资源/属性公式施放。
 - `cost.sunFormula` 定义阳光费用公式（如 `75 * (1 - 0.15)` 或结合 `resource()` 的动态公式）。
+- `chargesMax` 设置充能上限，`chargesInitial` 设置初始次数，省略时默认充满。
+  界面预检与实际扣费使用相同的可用次数，读档时保留已耗尽的 0 次。
 - `lifecycle.durationFormula` 定义持续时长公式（如固定时长 `300` 或自定义公式）。
 - 效果图节点 `amount` / `duration` / `radius` 支持公式字符串，默认逐目标求值
   （`perTarget: false` 可恢复共享值）。
@@ -252,7 +280,8 @@ cd 'D:\PlantsVsZombies.NET\DotNETPvZ_DX_PC\bin\Release\netcoreapp3.1'
 - 触发器 `trigger.when` / `trigger.event` 支持 `plant_died / plant_eaten / plant_planted /
   plant_removed / zombie_spawned / zombie_died / projectile_hit / plant_produced_sun /
   obstacle_placed / obstacle_removed / spell_completed` 与自定义事件名；
-  `zombie_in_cell` 为轮询条件。
+  `zombie_in_cell` 为轮询条件。同一施法实例在条件判断或效果执行中不能再次触发自身，
+  同步事件链也有嵌套深度和尝试次数上限。
 
 ### 4.5 自动施法、行为脚本与形态绑定
 
@@ -260,6 +289,9 @@ cd 'D:\PlantsVsZombies.NET\DotNETPvZ_DX_PC\bin\Release\netcoreapp3.1'
   when, persistId, target }`；`target` 支持 `"plant:owner:content"`、
   `griditem:...`、`coin:...`、`zombie:...`、`projectile:...` 或结构化对象，
   由 `MagicGameplay.SyncDeclarativeAutoCasts` 幂等注册，读档时按实体存档 Id/位置重建。
+  `maxCasts` 按同一棋盘、实体和法术累计成功次数。达到上限后，后续扫描不会重新注册，
+  可恢复的实体读档后也保留次数。超出 `SpellAutoCastApi.MaxCastsPerTick` 的任务保留原到期时间，
+  下次优先处理等待最久的任务。
   全局调用 `SpellAutoCastApi.RegisterDefinition(board, entity, def)` 可从模板一键注册。
 - JSON 行为脚本：`plants[]` / `zombieArchetypes[]` / `projectiles[]` 的 `behavior` 字段
   支持植物 `onInitialize / onTick / onFire / onFormEnter / onFormExit / onClick / onDie`、
@@ -287,16 +319,23 @@ cd 'D:\PlantsVsZombies.NET\DotNETPvZ_DX_PC\bin\Release\netcoreapp3.1'
 | 自定义 `ModCoin` | 是（引擎 v4 + 实体 KV） | 定义 Id、坐标、速度、宽高/层序、计时字段、UseDefaultMotion；已收集/死亡不写入 |
 | 自定义格位属性 `ModGridAttribute` | 是（引擎 v4） | 仅活跃定义的命名空间 Id 与有值的单格/非默认行值 |
 | 生效自定义地图 | 是（引擎 v4） | 保存生效地图 Id，读档只重挂接规则元数据 |
-| 法术运行态 | 是（Board KV `magic.runtime.v1`） | 冷却、充能池、活跃/吟唱/休眠 Cast、落点/目标/施法者、原语变量、延迟/周期到期、资源、自动施法代理、对象绑定、Zap 蓄能池；保存前由宿主 `ModSaveEvents.BoardSaving` 事件同步 |
-| 进度 / 战斗配置 / 解锁统计 | 是（按原版玩家档案 Id 分存 `Documents/userdata/magic_edition_profile_<playerId>.json`） | 每个原版档案独立保存 `BattleLoadout`（最多 6 个）、`HighestClearedLevel`、`ZombiesKilled`、`Wins`、`TotalCasts`、`PersistentResources`、`EncounteredSpells`；切换原版玩家档案自动切换读写文件；原版删除档案时同步删除对应魔法进度文件；旧全局 `magic_edition_profile.json` 仅迁移给首个实际载入的档案并留 `.migrated` 备份；原子写、坏档降级、未知 Id 清理 |
+| 法术运行态 | 是（Board KV `magic.runtime.v1`） | 冷却、充能池、活跃/吟唱/休眠 Cast、落点/目标/施法者、原语变量、延迟/周期到期、资源、自动施法代理、对象绑定、僵尸抽取槽位、Zap 蓄能池；保存前由宿主 `ModSaveEvents.BoardSaving` 事件同步 |
+| 进度 / 战斗配置 / 解锁统计 | 是（按原版玩家档案 Id 分存 `Documents/userdata/magic_edition_profile_<playerId>.json`） | 每个原版档案独立保存 `BattleLoadout`（最多 6 个）、`HighestClearedLevel`、`ZombiesKilled`、`Wins`、`TotalCasts`、`PersistentResources`、`EncounteredSpells`、`GrantedSpells`；切换原版玩家档案自动切换读写文件；原版删除档案时同步删除对应魔法进度文件；旧全局 `magic_edition_profile.json` 仅迁移给首个实际载入的档案并留 `.migrated` 备份；原子写、坏档降级、未知 Id 清理 |
 | 派系法术能量 | **仅关卡内**（棋盘 Board KV `magic.faction_energy.v1`，随关卡存档 MOD 段写入/读回；不进 Profile 档案） | 各非综合派系 `float` 能量；新开/重开关卡清零，`LevelLoaded` 自动从本关存档恢复；`comprehensive` 本身不建池 |
 | 僵尸法术星星渲染开关 | 是（`Mods/<ownerId>/mod_config.ini`） | `ModConfigRegistry` Toggle 项 `zombie_spell_stars_render`，默认开 |
 | 原版格位物品/金币/作物/棋盘 | 原版负责 | v4 仅追加，不重复写 |
 | 临时 VFX / Toast / 瞄准状态 | 否 | 瞬时视觉与 UI 状态 |
 
-存档容量遵循 `ModSavePersistence` 的 64KB / 256KB / 1MB 上限；超限时按
-「金币 → 自定义物品 → 地图 Id → 格位属性 → 状态 → 旧内容表 → 防具」裁剪，
-棋盘与实体 KV、实体系统字段优先保留。
+**进度档案**先写入同目录的唯一临时文件，刷新并关闭后才替换正式档。保存失败时保留原档。
+内容包暂未加载时，档案保留解锁、遭遇记录和出战顺序。缺失的法术暂时隐藏，
+注册后恢复到原位置。若期间选满了槽位，以玩家的新选择为准。
+
+**关卡快照**兼容旧的 `magic.runtime.v1` 单值 JSON。按 UTF-8 计算，超过 64 KiB 时分片写入
+`magic.runtime.v1.part.0` 等键，逐片回读后再向主键写入版本、片数、总字节数和 SHA-256。
+同一 MOD 在一个棋盘上的所有键值合计限 256 KiB，宿主整个 MOD 存档段限 1 MiB。
+超过棋盘额度或回读失败时，清除旧快照和未完成的分片，在 `MagicGameplay.LastSnapshotError`
+记录原因，原版存档继续。宿主写入总量超限时可能跳过部分键值。读档遇到分片缺失或校验失败时，
+跳过该快照并从档案恢复跨关卡资源。
 
 ### 5.2 读档顺序
 
@@ -347,8 +386,9 @@ public sealed class EmberSpell : Spell
 new EmberSpell().Register();
 ```
 
-- `SideEffect` 内 `ctx.PayCost()` 校验并扣除 `Definition.Cost`，失败调用 `ctx.Fail` 并自动退款；
-  打断/移除时框架对已付费用自动退款。`ValidateSideEffect` 可在执行前无副作用校验。
+- `SideEffect` 内用 `ctx.PayCost()` 校验并扣除 `Definition.Cost`，组合消耗按实际扣款逐笔回滚。
+  持续、周期或永久法术首次生效失败时不进入冷却，也不执行后续周期。
+  `InterruptCast` 会退还已付费用，`RemoveCast` 只移除法术。`ValidateSideEffect` 可在执行前无副作用校验。
 - `RenderCast` 每帧对活跃施法调用（`IsActive=true`），成功结束后按
   `CastRenderDurationTicks`（默认 24t）继续绘制余辉（`IsAfterglow=true`）；
   辅助方法 `DrawMagicCircle / DrawDefaultMagicCircle / DrawRing / DrawGlow / DrawLine`。
@@ -396,7 +436,8 @@ SpellBindings.CastActive(board, plantTarget, activeSpell, aim);
 
 触发源：`Interval / ConditionPoll / Death / Spawn / Damaged / ProjectileHit /
 PlantProducedSun / CustomEvent`；每 tick 全局预算 `MaxCastsPerTick=16`、嵌套深度上限 8，
-触发前快照、异常隔离。带 `PersistId` 的绑定进入 `magic.runtime.v1` 的 `bindings` 段，
+触发前快照、异常隔离。开启 `PersistAcrossSave` 且带 `PersistId` 的绑定进入 `magic.runtime.v1` 的
+`bindings` 段，保存 `CountActiveCasts`，旧档缺少该字段时默认为 `true`。
 第三方可用 `SpellBindings.RegisterPersistFactory` 重建委托。**库侧读档安全策略**：快照记录 `RequiresFactory`（原绑定含运行时条件谓词/自定义 CasterFactory/AimFactory/Selector/BeforeCast/AfterCast 时为 true；旧存档缺字段按 true；仅纯标量 Interval 等为 false）。`RestoreSnapshots` 遇到 `RequiresFactory=true` 但工厂尚未注册（或工厂抛异常/返回 null）时**绝不重建丢失委托的无条件绑定**，而是放入延迟队列（`PendingRestoreCount`），在 `RegisterPersistFactory` 后自动补建；工厂选项与快照标量参数由 `ApplySnapshotRuntimeOptions` 合并（快照的 Triggers/IntervalTicks/MaxCasts/ConditionIntervalTicks 等权威）。无自定义委托的纯标量绑定仍可无工厂安全自动重建。`ClearBoard` / `RemoveByOwner` / `UnregisterPersistFactory` / `Shutdown` 会清理相应延迟项。主动法术不能注册被动触发。
 `CastActive` 对同一实体上同法术且 `CountActiveCasts = true`（默认）的有效绑定会先执行 `BeforeCast`（可 `ctx.Cancel` 取消），施法成功后累加该绑定的 `CastsDone`、触发 `AfterCast` 并受 `MaxCasts` 限制（到顶后移除绑定）；`CountActiveCasts = false` 或无匹配绑定时直接施法、不计数也不触发绑定回调。
 绑定触发（`TryFire` 与 `CastActive` 命中绑定）会自动把本次前的成功次数 `bindingCasts`（int）写入 `cast.Variables`：伤害等效果图公式可直接写 `10 + bindingCasts * 2` 或 `var('bindingCasts')`，`DurationFormula` 同样可读取该变量与 `cast.Variables` 中的数值/布尔项。回调中 `BeforeCast` 的 `ctx.CastsDone` 为本次前次数，`AfterCast` 已回写为本次后的新次数；效果内部通过 `SpellBindings.GetAll(board)` 读到的也是本次前的已成功次数（第 1 次为 0、第 2 次为 1），均可直接用于“越用越强”。
@@ -434,7 +475,7 @@ IsAvailable / IsUnlockedFor / ClearAll`；规则只在运行时存在，不写�
   - 公式：`产物 Power = 各原料有效 Power 的乘积 × 原料数量对应的倍率`；倍率直接复用抽取序号倍率规则（`ZombieSpellRollModule.GetCostMultiplier(null, 原料数 - 1)`），即 **2 个原料 ×1.5、3 个原料 ×2.25、4 个原料 ×3.375**……（默认步进 1.5 累乘）。
   - 若某原料本身也是未显式设定法强的合成产物，先递归推断该原料的法强（带环状配方保护），再参与乘积。
   - 显式设定的产物法强不会被覆盖：只要代码给 `Power` 赋过值，或 JSON 显式写了 `"power"`（哪怕写的是 `"power": 1.0`），`HasExplicitPower` 即为 `true`，始终按设定值算。
-  - 自动维护时机：`SpellFusion.RegisterRecipe / UnregisterRecipe / RemoveRecipesByOwner / ClearAllRecipes`、`MagicSpellCatalog.Register`、`MagicContentLoader.LoadJson` 后自动调用 `SpellFusion.RefreshInferredPowers()`；非显式设定的产物在配方移除后回退默认 `1.0`。可用 `SpellFusion.ComputeInferredPower(resultSpellId)` 按配方直接计算推断值，`resultDef.SetInferredPower(v)` 写入不标显式。
+  - 配方和法术定义可按任意顺序注册。`SpellFusion.RefreshInferredPowers()` 自动同步产物派系、直选限制和推断法强。移除最后一条相关配方时恢复原始声明。可用 `SpellFusion.ComputeInferredPower(resultSpellId)` 计算推断值，`resultDef.SetInferredPower(v)` 写入时保留推断标记。
 - `SpellDefinition.FusionOnly`（JSON `"fusionOnly"`，默认 `false`）：标记「仅能通过特殊机制（如合成）获得」；即使已解锁也不会在选卡候选池出现，`MagicProfileStore.TryToggleLoadout` 也会拒绝直接选入。
 - `SpellDefinition.Weight`（JSON `"weight"`，浮点，默认 `1.0`）：法术默认抽取权重，与僵尸/精英法术表条目 `ZombieSpellPoolEntry.Weight` **同时存在、共同生效**（见 6.6 节）。
 - **「综合」派系**：`SpellFusion.EnsureSchool()` 幂等注册 `SchoolId = "comprehensive"`、`Name = "综合"` 的派系（Id 常量 `SpellFusion.SchoolId`）。浏览页遵循「未遇到过该派系法术不显示」；产物一旦合成会自动 `MagicProfileStore.GrantUnlock` 加入已解锁图鉴（写入 `GrantedSpells` 持久保存），但在浏览页仍保持 `FusionOnly` 不能直接选入。第三方手动 `OnModUnloading` 时 `SpellFusion` 配方由 `OnAnyModUnloading` 按 `OwnerId` 自动清理。
@@ -454,7 +495,8 @@ SpellFusion.RegisterRecipe("my_mod:ord_recipe", new[] { "my_mod:a", "my_mod:b", 
 
 1. **方式一：同一对象绑定多个法术合成**（`EnableOnBinding` 默认 true）
    - 只针对 `SpellBindings` 绑定到**植物/僵尸等世界实体**（`RawTarget != null`）身上的法术集合；玩家本人已选法术不参与。
-   - `SpellBindings.BindingAdded` 只把棋盘标脏，`SpellFusion.Tick(board)` 在安全时机检查：某配方材料多重集齐备时移除原料绑定、替换为产物绑定（继承首个原料 Options；产物为主动法术走 `BindActive`，被动法术走 `Bind`），每个目标每轮上限 8 次防死循环，产物自动授予图鉴解锁。不同实体之间不会跨对象凑材料。
+   - `SpellBindings.BindingAdded` 标记需要检查的棋盘。`SpellFusion.Tick(board)` 在同一实体上凑齐材料后，先绑定产物，成功后移除原料绑定并解锁图鉴。每个目标每轮最多合成 8 次。
+   - 产物继承首个原料的绑定选项，主动法术用 `BindActive`，被动法术用 `Bind`。首个原料可持久化时，产物使用独立的 `magic_edition:fusion:<配方 Id>` 恢复键。
 2. **方式二：选卡页相邻紧贴合成**（`EnableOnLoadout` 默认 true）
    - 选卡页提供类似原版的「候选卡池 + 已选槽位顺序条」：法术卡右上角显示已选序号 `1..6`，底部筛选栏右侧显示 6 个已选槽位（按选择顺序排列），点击某槽位即取消该位置法术（不提供拖动/排序按钮，玩家自行取消后按目标顺序重选来调整相邻关系）。
    - **选择阶段不执行合成、也不显示合成结果**：存档 `BattleLoadout` 始终保留玩家原始选择与顺序，方便反复调整。
@@ -464,6 +506,7 @@ SpellFusion.RegisterRecipe("my_mod:ord_recipe", new[] { "my_mod:a", "my_mod:b", 
 
 位于 `MagicLib/Gameplay/ZombieSpellRollModule.cs`（namespace `MagicEdition.Gameplay`），不修改全局僵尸原型定义，只对 `elite_waves` 出怪钩子命中的**当前这只僵尸实例**生效：
 
+- **存档与继续游戏**按僵尸的 `SaveId` 恢复法术槽位、释放间隔和剩余等待时间。读档不会重新抽取或扣除预算。旧档没有槽位记录时，从空槽位开始。
 - **自动挂载**：模块 `Initialize()` / 关卡开始 / `Tick` 时幂等反射查找 `EliteWaves.EliteWavesPostSpawnHooks` 并 `Register`，卸载时自动 `Dispose` 注销。
 - **法术表与双权重**：`rule.Spells` 为 `List<ZombieSpellPoolEntry> { SpellId, Weight }`；法术表权重 `Weight`（默认 1）与法术定义自带默认权重 `SpellDefinition.Weight`（JSON `"weight"`，默认 1）**同时存在**：条目有效权重 = `SpellDefinition.Weight × ZombieSpellPoolEntry.Weight`（两者默认都为 1，因此互不干扰、完全向后兼容；条目默认权重未指定即为 1 时自然等于法术默认权重）。任一项为 `0`（或负数/NaN）则该条目有效权重为 0，不参与当次权重随机。同 Id 多条法术表条目先合并条目权重；同一只僵尸**不允许重复抽中同一个法术**。可用 `ZombieSpellRollModule.GetEffectiveWeight(entry)` 查询某条目的有效权重。
 - **链式概率数组**：`rule.Probabilities` 默认 `{1, 0.5, 0.2, 0.1, 0.1}`，每一项可单独调整（如改成 `0.5, 0.25`）。**必须上一次抽中才抽下一次**：第 i 次判定未中（或 `p <= 0`）立即停止后续全部抽取，因此 `p1` 调成 `0.5` 且第 1 次未中时该怪就是 **0 个法术**。`MaxDraws` 默认最多 5 个（且不超过概率数组长度）。
@@ -580,9 +623,21 @@ ZombieSpellRollModule.SetLevelRule(5, new ZombieSpellRollRule { Probabilities = 
 - 自检为无头反射夹具，覆盖真实 Cast / tick / 状态 / 反应 / 伤害 / 存档段读写 /
   运行态 JSON 往返；画面渲染效果需在真实关卡中确认。
 - 图形化效果图编辑器未提供；效果图以 JSON 手写、程序生成或往返序列化使用。
-- `Channelled` / `Projectile` 生命周期有完整状态机与效果接入；`PredicateCaster` 与
-  法术 AI 策略提供 API 与自检覆盖，未内置完整游戏 AI 行为树。
+- `Channelled` 从施法时刻起计算引导时间。`Projectile` 最后一步最多移动到落点或目标中心。
+  `lifecycle.durationTicks` 可设置最长飞行时间，默认 3600 tick。
+- `PredicateCaster` 与法术 AI 策略提供 API 与自检覆盖，未内置完整游戏 AI 行为树。
 - 游戏内法术内容需由开发者自行配置（`spells.json` 或 C# 注册）；历史示例可从
   `Backup/ExampleSpells/` 取回。
 - 状态数值公式与 `on_apply / on_expire` 钩子由宿主 `ModStatusRegistry` 支持；
   纯 JSON 的植物/僵尸/子弹命令式行为仍建议在 C# Behaviour 子类中实现。
+
+## 性能测试
+
+星标性能测试先构建魔法版，再执行以下命令。额外的 `--stress` 会在 250 只僵尸、750 个法术绑定下连续核验 10,000 轮。探针在临时目录运行，输出每次构建标记的中位耗时、P95、分配字节数和标记清单。
+
+~~~powershell
+$hostDir = (Resolve-Path ..\PlantsVsZombies.NET-MOD\DotNETPvZ_GL_PC\bin\Release\net10.0).Path
+$out = Join-Path ([IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString('N'))
+dotnet build .\tests\MarkerBench -c Release "-p:GameDir=$hostDir" -o $out
+dotnet exec --runtimeconfig "$hostDir\LAWN.runtimeconfig.json" "$out\MagicAuditProbe.dll" --stress
+~~~

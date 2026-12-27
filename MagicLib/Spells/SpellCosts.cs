@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using Lawn.Modding;
+using Newtonsoft.Json.Linq;
 
 namespace MagicEdition.Spells
 {
@@ -14,6 +15,60 @@ namespace MagicEdition.Spells
 
 	internal static class CostMath
 	{
+		// 同一笔施法的可支付性检查、组合费用复核和实扣必须使用相同的随机值。
+		internal static int Resolve(SpellCost cost, SpellCast cast, string formula, int fallback)
+		{
+			if (string.IsNullOrWhiteSpace(formula)) return Math.Max(0, fallback);
+			if (cast?.ResolvedCosts != null && cast.ResolvedCosts.TryGetValue(cost, out int cached)) return cached;
+			int value = Math.Max(0, fallback);
+			if (SpellFormula.TryEvaluate(formula, SpellFormula.ContextFor(cast), out float amount))
+				value = (int)Math.Clamp(Math.Floor(amount + 0.0001f), 0d, int.MaxValue);
+			else SpellLogger.Warn("Invalid cost formula: " + formula);
+			if (cast != null) (cast.ResolvedCosts ??= new Dictionary<SpellCost, int>())[cost] = value;
+			return value;
+		}
+
+		internal static bool Randomized(string formula) =>
+			formula?.IndexOf("random", StringComparison.OrdinalIgnoreCase) >= 0;
+
+		// 只保存框架已知的退款类型。金额已在 Variables 的逐项凭证内，无须重求公式或反序列化外部类型。
+		internal static JToken SaveReceipt(SpellCost cost)
+		{
+			if (cost is DiscountedCost discount) return SaveReceipt(discount.Inner);
+			if (cost is CompositeCost composite)
+			{
+				var parts = new JArray();
+				foreach (var part in composite.Parts) parts.Add(SaveReceipt(part));
+				return parts;
+			}
+			if (cost is EnergyCost energy) return new JObject { ["resource"] = energy.ResourceId };
+			if (cost is SunCost) return "sun";
+			if (cost is ChargeCost) return "charge";
+			if (cost is HealthCost) return "health";
+			if (cost is CooldownCost) return "cooldown";
+			if (!(cost is NoneCost)) SpellLogger.Warn("Custom payment cannot be restored: " + cost.GetType().Name);
+			return "none";
+		}
+
+		internal static SpellCost RestoreReceipt(JToken token)
+		{
+			if (token is JArray parts)
+			{
+				var composite = new CompositeCost();
+				foreach (var part in parts) composite.Add(RestoreReceipt(part));
+				return composite;
+			}
+			if (token is JObject o && o["resource"]?.Type == JTokenType.String) return new EnergyCost((string)o["resource"], 0);
+			return token.ToString() switch
+			{
+				"sun" => new SunCost(0),
+				"charge" => new ChargeCost(0),
+				"health" => new HealthCost(0),
+				"cooldown" => new CooldownCost(0),
+				_ => new NoneCost()
+			};
+		}
+
 		public static float Discount(SpellCast cast)
 		{
 			// 全局 cost_discount 属性已删除：每张法术在自己的费用/公式中定义成长与折扣。
@@ -24,6 +79,40 @@ namespace MagicEdition.Spells
 		{
 			if (amount <= 0) return 0;
 			return amount;
+		}
+
+		// 原键继续供效果公式读取合计。组合费用另按子项路径保存实际金额，支持重复资源、
+		// 嵌套组合、动态公式，以及施法过程中存读档后的逆序退款。
+		public static void Record(SpellCast cast, string key, int amount)
+		{
+			if (cast == null) return;
+			if (cast.CostPath.Length > 0)
+			{
+				cast.Variables["cost.part" + cast.CostPath] = amount;
+				if (cast.Variables.TryGetValue(key, out object old) && old is int total) amount += total;
+			}
+			cast.Variables[key] = amount;
+		}
+
+		public static bool TakeReceipt(SpellCast cast, string key, out int paid)
+		{
+			paid = 0;
+			if (cast == null) return false;
+			string receipt = "cost.part" + cast.CostPath;
+			if (cast.CostPath.Length > 0 && cast.Variables.TryGetValue(receipt, out object value) && value is int amount)
+			{
+				paid = amount;
+				cast.Variables.Remove(receipt);
+				if (cast.Variables.TryGetValue(key, out object old) && old is int total && total > paid)
+					cast.Variables[key] = total - paid;
+				else cast.Variables.Remove(key);
+				return true;
+			}
+			// 单笔费用及旧版存档只有原键。
+			if (!(cast.Variables.TryGetValue(key, out object v) && v is int n)) return false;
+			paid = n;
+			cast.Variables.Remove(key);
+			return true;
 		}
 	}
 
@@ -42,10 +131,7 @@ namespace MagicEdition.Spells
 		public SunCost(int theAmount, string theFormula = null) { this.Amount = Math.Max(0, theAmount); this.Formula = theFormula ?? string.Empty; }
 		public int ResolveAmount(SpellCast theCast)
 		{
-			if (string.IsNullOrEmpty(this.Formula)) return Math.Max(0, this.Amount);
-			float v;
-			if (SpellFormula.TryEvaluate(this.Formula, SpellFormula.ContextFor(theCast), out v)) return Math.Max(0, (int)Math.Floor(v + 0.0001f));
-			SpellLogger.Warn("Invalid SunCost formula: " + this.Formula); return Math.Max(0, this.Amount);
+			return CostMath.Resolve(this, theCast, Formula, Amount);
 		}
 		public override bool CanAfford(object theBoard, SpellCast theCast)
 		{
@@ -56,13 +142,12 @@ namespace MagicEdition.Spells
 			int cost = this.ResolveAmount(theCast);
 			SpellBoard b = new SpellBoard(theBoard);
 			if (!b.TrySpendSun(cost)) return false;
-			if (theCast != null) theCast.Variables["cost.sun.paid"] = cost;
+			CostMath.Record(theCast, "cost.sun.paid", cost);
 			return true;
 		}
 		public override void Refund(object theBoard, SpellCast theCast)
 		{
-			int paid;
-			if (theCast != null && theCast.Variables.TryGetValue("cost.sun.paid", out object v) && v is int) { paid = (int)v; theCast.Variables.Remove("cost.sun.paid"); new SpellBoard(theBoard).AddSun(paid); }
+			if (CostMath.TakeReceipt(theCast, "cost.sun.paid", out int paid)) new SpellBoard(theBoard).AddSun(paid);
 		}
 	}
 
@@ -76,10 +161,7 @@ namespace MagicEdition.Spells
 		public EnergyCost(string theResourceId, int theAmount, string theFormula = null) { this.ResourceId = theResourceId; this.Amount = Math.Max(0, theAmount); this.Formula = theFormula ?? string.Empty; }
 		public int ResolveAmount(SpellCast theCast)
 		{
-			if (string.IsNullOrEmpty(this.Formula)) return Math.Max(0, this.Amount);
-			float v;
-			if (SpellFormula.TryEvaluate(this.Formula, SpellFormula.ContextFor(theCast), out v)) return Math.Max(0, (int)Math.Floor(v + 0.0001f));
-			SpellLogger.Warn("Invalid EnergyCost formula for " + this.ResourceId + ": " + this.Formula); return Math.Max(0, this.Amount);
+			return CostMath.Resolve(this, theCast, Formula, Amount);
 		}
 		public override bool CanAfford(object theBoard, SpellCast theCast)
 		{
@@ -89,17 +171,13 @@ namespace MagicEdition.Spells
 		{
 			int cost = this.ResolveAmount(theCast);
 			if (!ResourceRegistry.TrySpend(theBoard, this.ResourceId, cost)) return false;
-			if (theCast != null) theCast.Variables["cost.energy." + this.ResourceId] = cost;
+			CostMath.Record(theCast, "cost.energy." + this.ResourceId, cost);
 			return true;
 		}
 		public override void Refund(object theBoard, SpellCast theCast)
 		{
 			string key = "cost.energy." + this.ResourceId;
-			if (theCast != null && theCast.Variables.TryGetValue(key, out object v) && v is int)
-			{
-				theCast.Variables.Remove(key);
-				ResourceRegistry.Add(theBoard, this.ResourceId, (int)v);
-			}
+			if (CostMath.TakeReceipt(theCast, key, out int paid)) ResourceRegistry.Add(theBoard, this.ResourceId, paid);
 		}
 	}
 
@@ -138,20 +216,17 @@ namespace MagicEdition.Spells
 			SpellTarget t = this.ResolveCasterTarget(theCast);
 			if (!this.CanAfford(theBoard, theCast)) return false;
 			int cost = t.IsValid ? this.CostFor(theCast, t) : 0;
-			if (cost <= 0) return true;
+			if (cost <= 0) { CostMath.Record(theCast, "cost.health.paid", 0); return true; }
 			int before = t.Health;
 			t.Damage(cost, this);
 			int actual = Math.Max(0, before - t.Health);
-			theCast.Variables["cost.health.paid"] = actual;
+			CostMath.Record(theCast, "cost.health.paid", actual);
 			return true;
 		}
 		public override void Refund(object theBoard, SpellCast theCast)
 		{
-			if (theCast == null) return;
-			int paid;
-			if (theCast.Variables.TryGetValue("cost.health.paid", out object v) && v is int && (paid = (int)v) > 0)
+			if (CostMath.TakeReceipt(theCast, "cost.health.paid", out int paid) && paid > 0)
 			{
-				theCast.Variables.Remove("cost.health.paid");
 				SpellTarget t = this.ResolveCasterTarget(theCast);
 				if (t.IsValid) t.Heal(paid);
 			}
@@ -165,19 +240,20 @@ namespace MagicEdition.Spells
 		public ChargeCost(int theAmount = 1) { this.Amount = Math.Max(0, theAmount); }
 		public override bool CanAfford(object theBoard, SpellCast theCast)
 		{
-			return theCast != null && theCast.Definition != null && SpellSystem.GetCharges(theBoard, theCast.Definition.Id) >= this.Amount;
+			return theCast?.Definition != null && SpellSystem.GetAvailableCharges(theBoard, theCast.Definition) >= this.Amount;
 		}
 		public override bool TryPay(object theBoard, SpellCast theCast)
 		{
 			if (!this.CanAfford(theBoard, theCast)) return false;
+			SpellSystem.EnsureChargeBank(theBoard, theCast.Definition);
 			if (!SpellSystem.TryConsumeCharges(theBoard, theCast.Definition.Id, this.Amount)) return false;
-			theCast.Variables["cost.charge.paid"] = this.Amount;
+			CostMath.Record(theCast, "cost.charge.paid", this.Amount);
 			return true;
 		}
 		public override void Refund(object theBoard, SpellCast theCast)
 		{
 			if (theCast == null || theCast.Definition == null) return;
-			if (theCast.Variables.Remove("cost.charge.paid")) SpellSystem.AddCharges(theBoard, theCast.Definition.Id, this.Amount);
+			if (CostMath.TakeReceipt(theCast, "cost.charge.paid", out int paid)) SpellSystem.AddCharges(theBoard, theCast.Definition.Id, paid);
 		}
 	}
 
@@ -195,14 +271,14 @@ namespace MagicEdition.Spells
 		{
 			if (!this.CanAfford(theBoard, theCast)) return false;
 			int ticks = CostMath.Discounted(this.Ticks, theCast);
-			SpellSystem.StartCooldown(theBoard, "cost:" + this.Key(theCast), ticks);
-			theCast.Variables["cost.cooldown.paid"] = ticks;
+			SpellSystem.StartCastCooldown(theBoard, "cost:" + this.Key(theCast), ticks, theCast);
+			CostMath.Record(theCast, "cost.cooldown.paid", ticks);
 			return true;
 		}
 		public override void Refund(object theBoard, SpellCast theCast)
 		{
 			if (theCast == null) return;
-			if (theCast.Variables.Remove("cost.cooldown.paid")) SpellSystem.ClearCooldown(theBoard, "cost:" + this.Key(theCast));
+			if (CostMath.TakeReceipt(theCast, "cost.cooldown.paid", out _)) SpellSystem.RefundCooldown(theBoard, "cost:" + this.Key(theCast), theCast);
 		}
 	}
 
@@ -219,18 +295,50 @@ namespace MagicEdition.Spells
 		}
 		public override bool TryPay(object theBoard, SpellCast theCast)
 		{
-			if (!this.CanAfford(theBoard, theCast)) return false;
+			if (theCast == null || !this.CanAfford(theBoard, theCast)) return false;
+			string parent = theCast.CostPath;
 			int paid = 0;
-			for (int i = 0; i < this.Parts.Count; i++)
+			bool complete = false;
+			try
 			{
-				if (!this.Parts[i].TryPay(theBoard, theCast)) { for (int j = paid - 1; j >= 0; j--) this.Parts[j].Refund(theBoard, theCast); return false; }
-				paid++;
+				for (; paid < this.Parts.Count; paid++)
+				{
+					theCast.CostPath = parent + "." + paid;
+					if (!this.Parts[paid].TryPay(theBoard, theCast)) return false;
+				}
+				complete = true;
+				return true;
 			}
-			return true;
+			catch (Exception ex)
+			{
+				SpellLogger.Warn("CompositeCost payment failed at " + theCast.CostPath + ": " + ex.Message);
+				return false;
+			}
+			finally
+			{
+				theCast.CostPath = parent;
+				theCast.Variables["cost.parts" + parent] = paid;
+				if (!complete) this.Refund(theBoard, theCast);
+			}
 		}
 		public override void Refund(object theBoard, SpellCast theCast)
 		{
-			for (int i = this.Parts.Count - 1; i >= 0; i--) this.Parts[i].Refund(theBoard, theCast);
+			if (theCast == null) return;
+			string parent = theCast.CostPath;
+			string key = "cost.parts" + parent;
+			int count = this.Parts.Count;
+			if (theCast.Variables.TryGetValue(key, out object value) && value is int paid) count = Math.Min(count, paid);
+			theCast.Variables[key] = 0; // 先消费退款凭据，防止第三方退款回调重复结算。
+			try
+			{
+				for (int i = count - 1; i >= 0; i--)
+				{
+					theCast.CostPath = parent + "." + i;
+					try { this.Parts[i].Refund(theBoard, theCast); }
+					catch (Exception ex) { SpellLogger.Warn("CompositeCost refund failed at " + theCast.CostPath + ": " + ex.Message); }
+				}
+			}
+			finally { theCast.CostPath = parent; }
 		}
 	}
 

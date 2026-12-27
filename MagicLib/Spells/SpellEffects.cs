@@ -14,6 +14,8 @@ namespace MagicEdition.Spells
 		public virtual void OnChannelTick(SpellContext ctx) { }
 		public virtual bool CanInterrupt(SpellContext ctx) { return true; }
 		public abstract void Apply(SpellContext ctx);
+		/// <summary>已生效实例读档后只重建运行时订阅。默认无操作，避免重放伤害、扣费等一次性效果。</summary>
+		internal virtual void OnRestore(SpellContext ctx) { }
 		public virtual void OnTick(SpellContext ctx) { }
 		public virtual void OnFire(SpellContext ctx, object theTrigger) { }
 		public virtual void OnExpire(SpellContext ctx) { }
@@ -45,6 +47,7 @@ namespace MagicEdition.Spells
 		public override void OnChannelTick(SpellContext ctx) { for (int i = 0; i < this.Effects.Count; i++) this.Effects[i].OnChannelTick(ctx); }
 		public override bool CanInterrupt(SpellContext ctx) { for (int i = 0; i < this.Effects.Count; i++) if (!this.Effects[i].CanInterrupt(ctx)) return false; return true; }
 		public override void Apply(SpellContext ctx) { for (int i = 0; i < this.Effects.Count; i++) this.Effects[i].Apply(ctx); }
+		internal override void OnRestore(SpellContext ctx) { foreach (var effect in Effects) effect.OnRestore(ctx); }
 		public override void OnTick(SpellContext ctx) { for (int i = 0; i < this.Effects.Count; i++) this.Effects[i].OnTick(ctx); }
 		public override void OnFire(SpellContext ctx, object theTrigger) { for (int i = 0; i < this.Effects.Count; i++) this.Effects[i].OnFire(ctx, theTrigger); }
 		public override void OnExpire(SpellContext ctx) { for (int i = 0; i < this.Effects.Count; i++) this.Effects[i].OnExpire(ctx); }

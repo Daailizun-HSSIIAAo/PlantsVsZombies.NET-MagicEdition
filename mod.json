@@ -6,5 +6,6 @@
   "order": 40,
   "author": "Daailizun与HSSIIAAo",
   "dependencies": [],
+  "exportedLibraries": ["MagicLib"],
   "description": "PVZ 魔法版：基于 MagicLib 通用法术引擎的改版核心，注册 15 个派系及图鉴与法术书 UI，不内置任何示例法术（可自行加入）。引擎支持定义/实例、四轴施法谱系、查询语言、效果图、JSON 数据驱动、资源/属性公式、拦截器、元素反应、自动施法/AI策略、卡组/解锁/升级、自定义释放预览，以及通用引擎存档 v4。按 B 打开法术书；浏览页仅显示已遭遇法术所属派系。"
 }

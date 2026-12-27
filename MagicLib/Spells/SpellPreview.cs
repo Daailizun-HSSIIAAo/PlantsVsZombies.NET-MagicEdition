@@ -193,12 +193,25 @@ namespace MagicEdition.Spells
 			return c;
 		}
 
+		private static readonly (double X, double Y)[] UnitRing = CreateUnitRing();
+
+		private static (double X, double Y)[] CreateUnitRing()
+		{
+			var points = new (double X, double Y)[28];
+			for (int i = 0; i < points.Length; i++)
+			{
+				double angle = (i + 1) * Math.PI * 2 / points.Length;
+				points[i] = (Math.Cos(angle), Math.Sin(angle));
+			}
+			return points;
+		}
+
 		public static void DrawFxRing(int cx, int cy, int radius, SexyColor color, int thickness)
 		{
-			if (radius <= 1) return; int px = cx + radius, py = cy; int segs = 28;
-			for (int i = 1; i <= segs; i++)
+			if (radius <= 1) return; int px = cx + radius, py = cy;
+			foreach (var point in UnitRing)
 			{
-				double ang = i * Math.PI * 2 / segs; int x = cx + (int)Math.Round(Math.Cos(ang) * radius), y = cy + (int)Math.Round(Math.Sin(ang) * radius);
+				int x = cx + (int)Math.Round(point.X * radius), y = cy + (int)Math.Round(point.Y * radius);
 				ModDrawApi.DrawLine(px, py, x, y, thickness, color); px = x; py = y;
 			}
 		}

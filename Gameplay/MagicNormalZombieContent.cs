@@ -622,7 +622,9 @@ namespace MagicEdition.Gameplay
 				EnableOnLoadout = true,
 				// 同一僵尸同时持有尸界唤生 + 小鬼闹市（精英1 抽中两个材料，或其它 MOD 绑定）时立即合成为僵尸闹市：
 				// 合并两材料绑定的触发器（Death | Interval 600t）后绑定产物，移除两个原料绑定。
-				EnableOnBinding = true
+				EnableOnBinding = true,
+				// Restore the product with its registered death and interval callbacks.
+				ProductBindingTweaks = opt => opt.PersistId = BindingPersistId(SpellZombieMarket)
 			});
 		}
 

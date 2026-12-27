@@ -35,8 +35,9 @@ namespace MagicEdition
 			MagicPointMultiplierContent.Initialize(!verify);
 			// 读取/初始化进度（真实存档位于 userdata；verify 使用临时隔离路径，不污染玩家）。
 			MagicProfileStore.Reload();
-			MagicGameplay.BindEvents();
+			// 亡语绑定触发后会被移除，派系能量必须先取得死亡时的持有列表。
 			MagicFactionEnergy.Initialize();
+			MagicGameplay.BindEvents();
 			if (!verify)
 			{
 				MagicUI.Initialize();
@@ -52,7 +53,9 @@ namespace MagicEdition
 				MagicNormalZombieContentSelfTest.Register();
 				MagicRoadblockZombieContentSelfTest.Register();
 				MagicPointMultiplierSelfTest.Register();
-				MagicSelfTest.RunAndWrite(dir);
+				MagicSelfTest.RegisterExternalSuite("fusion regression", MagicFusionRegressionTests.Run);
+				if (!MagicSelfTest.RunAndWrite(dir))
+					throw new InvalidOperationException("MagicEdition self-test failed. See magic_selftest_report.txt in " + dir);
 			}
 		}
 
@@ -108,7 +111,7 @@ namespace MagicEdition
 
 		public static void OnModUnloading(ModInfo theInfo)
 		{
-			try { MagicProfileStore.SyncPersistentResources(ModSceneQuery.CurrentBoard()); } catch { }
+			try { MagicGameplay.SyncProfileIfReady(ModSceneQuery.CurrentBoard()); } catch { }
 			try { MagicProfileStore.Save(); } catch { }
 			try { MagicFactionEnergy.Shutdown(); } catch { }
 			MagicGameplay.UnbindEvents();
@@ -134,6 +137,16 @@ namespace MagicEdition
 			ModStatusRegistry.UnregisterStatusesByOwner(MagicContent.Owner);
 			MagicProfileStore.ResetForTests();
 			MagicLevelLoadout.ClearAll();
+		}
+	}
+
+	/// <summary>兼容旧版直接调用此入口的 MOD。宿主已通过 BoardSaving 事件通知，不再安装 Harmony 补丁。</summary>
+	public static class MagicBoardSavePatch
+	{
+		public static void Prefix(object __instance)
+		{
+			try { MagicGameplay.BeforeBoardSave(__instance); }
+			catch (Exception ex) { try { SpellLogger.Warn("MagicBoardSavePatch prefix exception: " + ex.Message); } catch { } }
 		}
 	}
 }

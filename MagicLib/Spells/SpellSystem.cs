@@ -78,6 +78,7 @@ namespace MagicEdition.Spells
 			public readonly List<SpellCast> Casts = new List<SpellCast>();
 			public readonly List<PendingSpellEffect> Pending = new List<PendingSpellEffect>();
 			public readonly Dictionary<string, int> Cooldowns = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+			public readonly Dictionary<string, long> CooldownOwners = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
 			public readonly Dictionary<string, int> Charges = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
 			public readonly Dictionary<string, int> ChargeMax = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
 			public readonly Dictionary<string, List<SpellCast>> Charged = new Dictionary<string, List<SpellCast>>(StringComparer.OrdinalIgnoreCase);
@@ -118,6 +119,12 @@ namespace MagicEdition.Spells
 		private static readonly object sGate = new object();
 		private static readonly ConditionalWeakTable<object, BoardRuntime> sRuntimes = new ConditionalWeakTable<object, BoardRuntime>();
 		[ThreadStatic] private static int tDepth;
+		// emit_event 可以直接回调 NotifyTrigger，不经过 TryCast。整个同步事件链共用预算。
+		internal const int MaxTriggerAttemptsPerChain = 256;
+		private const int MaxTriggerDepth = 32;
+		private const int DefaultProjectileLifetimeTicks = 3600;
+		[ThreadStatic] private static int tTriggerDepth;
+		[ThreadStatic] private static int tTriggerAttemptsLeft;
 
 		private static readonly OwnedSpellEvent<EventHandler<SpellCastEventArgs>> sCastStarted = new OwnedSpellEvent<EventHandler<SpellCastEventArgs>>();
 		private static readonly OwnedSpellEvent<EventHandler<SpellCastEventArgs>> sCastCompleted = new OwnedSpellEvent<EventHandler<SpellCastEventArgs>>();
@@ -169,7 +176,20 @@ namespace MagicEdition.Spells
 
 		// ================= 公开运行时查询 =================
 		public static int GetCurrentTick(object theBoard) { BoardRuntime rt = GetRuntime(theBoard, false); return rt != null ? rt.CurrentTick : 0; }
-		public static SpellCast[] GetActiveCasts(object theBoard) { BoardRuntime rt = GetRuntime(theBoard, false); if (rt == null) return new SpellCast[0]; lock (sGate) return rt.Casts.Where(c => c != null && c.IsLive).ToArray(); }
+		public static SpellCast[] GetActiveCasts(object theBoard) => SnapshotLiveCasts(theBoard, false);
+
+		internal static SpellCast[] SnapshotLiveCasts(object board, bool requireCharging)
+		{
+			BoardRuntime rt = GetRuntime(board, false);
+			if (rt == null) return Array.Empty<SpellCast>();
+			lock (sGate)
+			{
+				// 没有吟唱时受伤事件不需要快照。有吟唱时保持原有遍历，回调可能修改后续项。
+				if (requireCharging && !rt.Casts.Exists(static c => c?.State == SpellCastState.Charging))
+					return Array.Empty<SpellCast>();
+				return rt.Casts.Where(c => c != null && c.IsLive).ToArray();
+			}
+		}
 		public static SpellCast[] GetActiveCastsByOwner(object theBoard, string theOwnerId)
 		{
 			SpellCast[] all = GetActiveCasts(theBoard);
@@ -194,14 +214,22 @@ namespace MagicEdition.Spells
 		public static int GetCooldownRemainingFor(object theBoard, SpellDefinition theDefinition)
 		{
 			if (theDefinition == null) return 0;
-			return GetCooldownRemaining(theBoard, theDefinition.Id);
+			return Math.Max(GetCooldownRemaining(theBoard, theDefinition.Id), GetCooldownRemaining(theBoard, "cost:" + theDefinition.Id));
 		}
 		public static void StartCooldown(object theBoard, string theKey, int theTicks)
+			=> StartCastCooldown(theBoard, theKey, theTicks, null);
+		internal static void StartCastCooldown(object theBoard, string theKey, int theTicks, SpellCast cast)
 		{
 			if (theBoard == null || string.IsNullOrEmpty(theKey)) return;
 			BoardRuntime rt = GetRuntime(theBoard, true);
 			lock (sGate)
 			{
+				if (cast == null || theTicks <= 0) rt.CooldownOwners.Remove(theKey);
+				else
+				{
+					if (cast.RuntimeId == 0) cast.RuntimeId = rt.NextId++;
+					rt.CooldownOwners[theKey] = cast.RuntimeId;
+				}
 				if (theTicks <= 0) rt.Cooldowns.Remove(theKey);
 				else rt.Cooldowns[theKey] = rt.CurrentTick + theTicks;
 			}
@@ -210,7 +238,18 @@ namespace MagicEdition.Spells
 		{
 			BoardRuntime rt = GetRuntime(theBoard, false);
 			if (rt == null || string.IsNullOrEmpty(theKey)) return;
-			lock (sGate) rt.Cooldowns.Remove(theKey);
+			lock (sGate) { rt.Cooldowns.Remove(theKey); rt.CooldownOwners.Remove(theKey); }
+		}
+		internal static void RefundCooldown(object board, string key, SpellCast cast)
+		{
+			BoardRuntime rt = GetRuntime(board, false);
+			if (rt == null || cast == null) return;
+			lock (sGate)
+			{
+				if (!rt.CooldownOwners.TryGetValue(key, out long owner) || owner != cast.RuntimeId) return;
+				rt.Cooldowns.Remove(key);
+				rt.CooldownOwners.Remove(key);
+			}
 		}
 		public static void ConfigureCharges(object theBoard, string theSpellId, int theMax, int theInitial = -1)
 		{
@@ -228,6 +267,22 @@ namespace MagicEdition.Spells
 			BoardRuntime rt = GetRuntime(theBoard, false);
 			if (rt == null || string.IsNullOrEmpty(theSpellId)) return 0;
 			lock (sGate) { int n; return rt.Charges.TryGetValue(theSpellId, out n) ? n : 0; }
+		}
+		/// <summary>读取实际充能，只有棋盘尚未建立该池时才显示初始值。预检不写入棋盘。</summary>
+		public static int GetAvailableCharges(object board, SpellDefinition def)
+		{
+			if (board == null || def == null || string.IsNullOrEmpty(def.Id)) return 0;
+			BoardRuntime rt = GetRuntime(board, false);
+			lock (sGate)
+			{
+				if (rt != null && rt.Charges.TryGetValue(def.Id, out int current)) return current;
+				return Math.Max(0, def.ChargeInitial < 0 ? def.ChargeBankMax : Math.Min(def.ChargeBankMax, def.ChargeInitial));
+			}
+		}
+		internal static void EnsureChargeBank(object board, SpellDefinition def)
+		{
+			if (def.ChargeBankMax > 0 && GetMaxCharges(board, def.Id) <= 0)
+				ConfigureCharges(board, def.Id, def.ChargeBankMax, GetAvailableCharges(board, def));
 		}
 		public static int GetMaxCharges(object theBoard, string theSpellId)
 		{
@@ -285,9 +340,9 @@ namespace MagicEdition.Spells
 			for (int i = 0; i < theCasts.Count; i++)
 			{
 				SpellCast cast = theCasts[i];
-				if (cast == null || cast.Definition == null || cast.Definition.Effect == null) continue;
+				if (cast == null || cast.Completed || cast.Definition == null || !cast.Definition.IsActive || cast.Definition.Effect == null) continue;
 				SpellContext ctx = MakeContext(rt, cast);
-				ApplyEffectWithEvent(rt, ctx, cast.Definition.Effect);
+				if (!ApplyEffectWithEvent(rt, ctx, cast.Definition.Effect)) continue;
 				cast.State = SpellCastState.Expired; cast.Completed = true; cast.RemainingTicks = 0;
 				try { cast.Definition.Effect.OnExpire(ctx); } catch (Exception ex) { SpellLogger.Warn("Charged OnExpire exception: " + ex.Message); }
 				lock (sGate) rt.Casts.Remove(cast);
@@ -407,10 +462,13 @@ namespace MagicEdition.Spells
 			return TryCast(theBoard, theDef, theCaster, theAim, theSelector, out ignored);
 		}
 
-		private static void RefundPaidCost(object boardObject, SpellDefinition theDef, SpellCast cast, bool costWaived)
+		internal static void RefundPaidCost(object boardObject, SpellDefinition theDef, SpellCast cast, bool costWaived)
 		{
-			if (costWaived || cast == null || theDef == null || theDef.Cost == null || !cast.Paid || cast.Refunded) return;
-			try { theDef.Cost.Refund(boardObject, cast); cast.Refunded = true; }
+			if (costWaived || cast == null || !cast.Paid || cast.Refunded) return;
+			SpellCost receipt = cast.PaidCost ?? theDef?.Cost;
+			if (receipt == null) return;
+			cast.Refunded = true; // 在进入第三方退款回调前先消费凭证。
+			try { receipt.Refund(boardObject, cast); }
 			catch (Exception ex) { SpellLogger.Warn("RefundPaidCost exception: " + ex.Message); }
 		}
 
@@ -448,8 +506,7 @@ namespace MagicEdition.Spells
 			{
 				// 解锁由上层卡组/进度处理；这里做冷却与位置校验。
 				if (GetCooldownRemaining(boardObject, theDef.Id) > 0) return false;
-				if (theDef.ChargeBankMax > 0 && GetMaxCharges(boardObject, theDef.Id) <= 0)
-					ConfigureCharges(boardObject, theDef.Id, theDef.ChargeBankMax, theDef.ChargeInitial >= 0 ? theDef.ChargeInitial : theDef.ChargeBankMax);
+				EnsureChargeBank(boardObject, theDef);
 				if (!ValidateLocation(board, theDef, cast)) return false;
 				SpellPipelineContext pipe = new SpellPipelineContext { Board = board, Cast = cast, Runtime = rt };
 				if (!SpellInterceptorPipeline.Dispatch(SpellInterceptorStage.PreCast, pipe)) return false;
@@ -476,9 +533,9 @@ namespace MagicEdition.Spells
 						bool paid = false;
 						try { paid = cost.TryPay(boardObject, cast); } catch (Exception ex) { SpellLogger.Warn("Cost.TryPay exception: " + ex.Message); }
 						if (!paid) { RaiseCastCompleted(cast, false, "pay-failed", true); return false; }
+						cast.PaidCost = cost;
 					}
-					cast.Paid = true;
-					pipe.Paid = true;
+					cast.Paid = pipe.Paid = !pipe.CostWaived;
 				}
 				SpellCastEventArgs started = new SpellCastEventArgs { Cast = cast, Board = boardObject };
 				RaiseStarted(started);
@@ -503,6 +560,7 @@ namespace MagicEdition.Spells
 					RaiseCastCompleted(cast, false, pipe.CancelReason ?? "interceptor-apply", false);
 					return false;
 				}
+				if (!theDef.IsActive) { RefundPaidCost(boardObject, theDef, cast, pipe.CostWaived); return false; }
 				int now = rt.CurrentTick;
 				SpellLifecycle lc = theDef.Lifecycle ?? new SpellLifecycle();
 				int effectiveDuration = EffectiveDuration(ctx, lc, lc.DurationTicks);
@@ -515,14 +573,10 @@ namespace MagicEdition.Spells
 				{
 					case SpellLifecycleMode.Instant:
 					{
-						bool instantOk = ApplyEffectWithEvent(rt, ctx, theDef.Effect);
-						cast.TriggerCount = 1; cast.RemainingTicks = 0;
-						// 代码法术的 SideEffect 失败（例如 PayCost 不足或 Fail）：本次施法记为失败，不触发完成成功事件。
-						string sideReason = null; bool sideFailed = false;
-						if (costInSideEffect && cast.Variables.TryGetValue("__side_effect_failed", out object sideReasonRaw)) { sideReason = sideReasonRaw as string; sideFailed = !string.IsNullOrEmpty(sideReason); }
-						if (sideFailed || (costInSideEffect && !instantOk)) startedOk = false;
-						if (sideFailed) RefundPaidCost(boardObject, theDef, cast, false);
-						FinishCast(rt, cast, SpellCastState.Expired, sideFailed ? false : instantOk, sideFailed ? (sideReason ?? "side-effect-failed") : string.Empty);
+						startedOk = ApplyEffectWithEvent(rt, ctx, theDef.Effect);
+						if (!startedOk) break;
+						cast.TriggerCount = 1;
+						FinishCast(rt, cast, SpellCastState.Expired, true, string.Empty);
 						break;
 					}
 					case SpellLifecycleMode.CastTime:
@@ -538,7 +592,7 @@ namespace MagicEdition.Spells
 					{
 						int charge = Math.Max(0, theDef.CastTimeTicks > 0 ? theDef.CastTimeTicks : lc.DelayedTicks);
 						cast.State = SpellCastState.Charging; cast.RemainingTicks = charge;
-						cast.ExpiresAtTick = charge;
+						cast.ExpiresAtTick = now + charge;
 						cast.NextChannelAtTick = now + Math.Max(1, lc.ChannelIntervalTicks);
 						try { theDef.Effect.OnChargeStart(ctx); } catch (Exception ex) { SpellLogger.Warn("OnChargeStart exception: " + ex.Message); }
 						break;
@@ -568,6 +622,8 @@ namespace MagicEdition.Spells
 						float speed = ModNativeWorldApi.DesignToScreenLength(boardObject, lc.ProjectileSpeed > 0f ? lc.ProjectileSpeed : 14f);
 						if (len > 0.001f) { cast.ProjectileVelocityX = dx / len * speed; cast.ProjectileVelocityY = dy / len * speed; }
 						cast.ProjectileStarted = true;
+						cast.RemainingTicks = effectiveDuration > 0 ? effectiveDuration : DefaultProjectileLifetimeTicks;
+						cast.ExpiresAtTick = now + cast.RemainingTicks;
 						break;
 					}
 					case SpellLifecycleMode.Charged:
@@ -583,7 +639,11 @@ namespace MagicEdition.Spells
 							bank.Add(cast);
 							release = bank.Count >= max;
 						}
-						if (release) ReleaseCharged(boardObject, theDef.Id);
+						if (release)
+						{
+							ReleaseCharged(boardObject, theDef.Id);
+							startedOk = !cast.Interrupted;
+						}
 						break;
 					}
 					case SpellLifecycleMode.Triggered:
@@ -604,19 +664,21 @@ namespace MagicEdition.Spells
 						cast.NextTickAtTick = interval > 0 ? now + interval : -1;
 						if (mode == SpellLifecycleMode.Repeating) cast.NextTickAtTick = now + Math.Max(1, lc.TickIntervalTicks > 0 ? lc.TickIntervalTicks : 50);
 						cast.TriggerCount = 1; // Apply 视为首次生效
-						if (!ApplyEffectWithEvent(rt, ctx, theDef.Effect)) { }
+						startedOk = ApplyEffectWithEvent(rt, ctx, theDef.Effect);
+						if (!startedOk) break;
 						if (mode == SpellLifecycleMode.Repeating && lc.Repeats > 0 && cast.TriggerCount >= lc.Repeats)
 							FinishCast(rt, cast, SpellCastState.Expired, true, string.Empty, true);
 						break;
 					}
 				}
 				// 进入冷却（成功启动后）
+				if (!theDef.IsActive) startedOk = false;
 				if (startedOk && (cast.IsLive || cast.State == SpellCastState.Expired))
 				{
 					int cd = AdjustedCooldown(theDef, cast);
-					if (cd > 0) StartCooldown(boardObject, theDef.Id, cd);
+					if (cd > 0) StartCastCooldown(boardObject, theDef.Id, cd, cast);
 				}
-				SpellInterceptorPipeline.Dispatch(SpellInterceptorStage.PostCast, pipe);
+				if (startedOk) SpellInterceptorPipeline.Dispatch(SpellInterceptorStage.PostCast, pipe);
 				theCast = cast;
 				return startedOk;
 			}
@@ -626,7 +688,7 @@ namespace MagicEdition.Spells
 				// 异常路径同样执行清理钩子，避免事件/状态订阅泄漏（与正常打断/移除对称）。
 				try { if (theDef.Effect != null) theDef.Effect.OnInterrupt(ctx); } catch (Exception hookEx) { SpellLogger.Warn("OnInterrupt cleanup exception: " + hookEx.Message); }
 				try { if (theDef.Effect != null) theDef.Effect.OnRemove(ctx); } catch (Exception hookEx) { SpellLogger.Warn("OnRemove cleanup exception: " + hookEx.Message); }
-				if (cast.Paid && !cast.Refunded && theDef.Cost != null) { try { theDef.Cost.Refund(boardObject, cast); cast.Refunded = true; } catch { } }
+				RefundPaidCost(boardObject, theDef, cast, false);
 				cast.State = SpellCastState.Interrupted; cast.Completed = true;
 				lock (sGate) rt.Casts.Remove(cast);
 				return false;
@@ -637,14 +699,33 @@ namespace MagicEdition.Spells
 		private static bool ApplyEffectWithEvent(BoardRuntime rt, SpellContext ctx, SpellEffect effect)
 		{
 			if (effect == null) return true;
-			bool ok = true;
+			SpellCast cast = ctx.Cast;
+			string failure = null;
 			try { effect.Apply(ctx); }
-			catch (Exception ex) { ok = false; SpellLogger.Warn("Spell effect Apply exception (" + (ctx.Cast != null && ctx.Cast.Definition != null ? ctx.Cast.Definition.Id : "?") + "): " + ex); }
-			string sideFailure = null;
-			if (ctx != null && ctx.Cast != null && ctx.Cast.Definition != null && ctx.Cast.Definition.CostManagedBySideEffect && ctx.Cast.Variables.TryGetValue("__side_effect_failed", out object sideReason)) { sideFailure = sideReason as string; if (!string.IsNullOrEmpty(sideFailure)) ok = false; }
-			// 代码法术副作用失败（费用不足/主动 Fail/异常）不派发“效果已生效”事件。
-			if (string.IsNullOrEmpty(sideFailure)) RaiseEffectApplied(ctx.Cast, effect, rt.BoardObject);
-			return ok;
+			catch (Exception ex) { failure = "apply-exception"; SpellLogger.Warn("Spell effect Apply exception (" + cast.Definition.Id + "): " + ex); }
+			if (cast.Definition.CostManagedBySideEffect && cast.Variables.TryGetValue("__side_effect_failed", out object reason))
+				failure = reason as string ?? "side-effect-failed";
+			if (failure == null)
+			{
+				RaiseEffectApplied(cast, effect, rt.BoardObject);
+				return true;
+			}
+			// 所有生命周期共用失败出口。先停止调度，再清理钩子、退费，只发送一次失败完成事件。
+			if (cast.Completed) return false;
+			cast.InterruptReason = failure;
+			cast.State = SpellCastState.Interrupted;
+			cast.Interrupted = true;
+			lock (sGate)
+			{
+				rt.Pending.RemoveAll(p => p?.Context?.Cast == cast);
+				// 延迟/吟唱可能已在启动时进入冷却，不影响此后同名法术的新冷却。
+				RefundCooldown(rt.BoardObject, cast.Definition.Id, cast);
+			}
+			try { effect.OnInterrupt(ctx); } catch (Exception ex) { SpellLogger.Warn("Failed apply cleanup exception: " + ex.Message); }
+			bool waived = cast.Variables.TryGetValue("__code_cost_waived", out object w) && w is bool flag && flag;
+			RefundPaidCost(rt.BoardObject, cast.Definition, cast, waived);
+			FinishCast(rt, cast, SpellCastState.Interrupted, false, failure);
+			return false;
 		}
 
 		/// <summary>终止并移除：Expired 自然结束，调用 OnExpire；Removed 外部清除；Interrupted 打断并退款。</summary>
@@ -694,25 +775,58 @@ namespace MagicEdition.Spells
 		/// </summary>
 		public static void RenderCodeSpells(object theBoard, ModDrawContext draw)
 		{
-			BoardRuntime rt = GetRuntime(theBoard, false); if (rt == null) return;
-			int now = rt.CurrentTick;
-			SpellCast[] casts; CodeCastVisual[] visuals;
+			if (TryGetRenderFrame(theBoard, out var frame, false)) RenderCodeFrame(frame, draw);
+		}
+
+		// 本次绘制共享一份快照，避免重复遍历活动施法。外部渲染回调始终在锁外执行。
+		internal readonly struct RenderFrame
+		{
+			internal readonly BoardRuntime Runtime;
+			internal readonly int Tick;
+			internal readonly SpellCast[] Casts;
+			internal readonly SpellVisual[] Visuals;
+			internal readonly CodeCastVisual[] CodeVisuals;
+
+			internal RenderFrame(BoardRuntime runtime, bool includeWorld)
+			{
+				Runtime = runtime;
+				Tick = runtime.CurrentTick;
+				Casts = runtime.Casts.ToArray();
+				Visuals = includeWorld ? runtime.Visuals.ToArray() : Array.Empty<SpellVisual>();
+				CodeVisuals = runtime.CodeVisuals.ToArray();
+			}
+		}
+
+		internal static bool TryGetRenderFrame(object board, out RenderFrame frame, bool includeWorld = true)
+		{
+			frame = default;
+			if (board == null) return false;
 			lock (sGate)
 			{
-				casts = rt.Casts.Where(c => c != null && !c.Completed && c.Definition != null && c.Definition.CodeSpell != null).ToArray();
-				visuals = rt.CodeVisuals.Where(v => v != null && v.EndsTick > now && v.Definition != null && v.Definition.CodeSpell != null).ToArray();
+				if (!sRuntimes.TryGetValue(board, out var rt) ||
+					(rt.Casts.Count == 0 && rt.CodeVisuals.Count == 0 && (!includeWorld || rt.Visuals.Count == 0))) return false;
+				frame = new RenderFrame(rt, includeWorld);
+				return true;
 			}
-			for (int i = 0; i < casts.Length; i++) RenderOneCodeCast(rt, casts[i].Definition, casts[i], draw, now, false, default(SpellAimPoint), 0f, 0f);
-			for (int i = 0; i < visuals.Length; i++)
+		}
+
+		internal static void RenderCodeFrame(in RenderFrame frame, ModDrawContext draw)
+		{
+			int now = frame.Tick;
+			var rt = frame.Runtime;
+			foreach (var cast in frame.Casts)
+				if (cast?.Definition?.CodeSpell != null && !cast.Completed)
+					RenderOneCodeCast(rt, cast.Definition, cast, draw, now, false, default, 0f, 0f);
+			foreach (CodeCastVisual v in frame.CodeVisuals)
 			{
-				CodeCastVisual v = visuals[i];
+				if (v?.Definition?.CodeSpell == null || v.EndsTick <= now) continue;
 				if (v.Cast != null && !v.Cast.Completed) continue; // 活跃中已由 casts 路径绘制，避免重复
 				RenderOneCodeCast(rt, v.Definition, v.Cast, draw, now, true, v.Aim, v.X, v.Y);
 			}
 		}
 		private static void RenderOneCodeCast(BoardRuntime rt, SpellDefinition def, SpellCast cast, ModDrawContext draw, int now, bool afterglow, SpellAimPoint afterAim, float fx, float fy)
 		{
-			if (def == null || def.CodeSpell == null || cast == null) return;
+			if (def == null || !def.IsActive || def.CodeSpell == null || cast == null) return;
 			try
 			{
 				float x = fx, y = fy;
@@ -742,7 +856,7 @@ namespace MagicEdition.Spells
 			if (state == SpellCastState.Interrupted)
 			{
 				try { cast.Definition.Effect.OnInterrupt(ctx); } catch (Exception ex) { SpellLogger.Warn("OnInterrupt exception: " + ex.Message); }
-				if (cast.Paid && !cast.Refunded && cast.Definition.Cost != null) { try { cast.Definition.Cost.Refund(rt.BoardObject, cast); cast.Refunded = true; } catch (Exception ex) { SpellLogger.Warn("Refund exception: " + ex.Message); } }
+				RefundPaidCost(rt.BoardObject, cast.Definition, cast, false);
 				cast.State = state; cast.Completed = true; cast.Interrupted = true; cast.RemainingTicks = 0;
 			}
 			else if (state == SpellCastState.Removed)
@@ -810,46 +924,91 @@ namespace MagicEdition.Spells
 		/// <summary>延迟组合效果入队（按逻辑 tick 到期执行；当前 Cast 的 ctx 保留）。</summary>
 		public static void ScheduleEffect(SpellContext ctx, int delayTicks, SpellEffect effect)
 		{
-			if (ctx == null || effect == null) return;
+			if (ctx == null || effect == null || ctx.Cast?.Definition?.IsActive == false) return;
 			BoardRuntime rt = ctx.Runtime ?? GetRuntime(ctx.Board != null ? ctx.Board.BoardObject : null, true);
 			if (rt == null) return;
 			PendingSpellEffect p = new PendingSpellEffect { Id = rt.NextId++, DueTick = rt.CurrentTick + Math.Max(0, delayTicks), Context = ctx, Effect = effect };
 			lock (sGate) rt.Pending.Add(p);
 		}
 
+		private static bool MatchesTrigger(SpellCast cast, string eventName)
+		{
+			if (cast == null || cast.State != SpellCastState.Dormant || cast.Completed || cast.Definition?.IsActive != true) return false;
+			var lifecycle = cast.Definition.Lifecycle;
+			return lifecycle?.Mode == SpellLifecycleMode.Triggered && string.Equals(lifecycle.TriggerEvent, eventName, StringComparison.OrdinalIgnoreCase);
+		}
+
 		/// <summary>事件驱动触发投递：唤醒休眠且 TriggerEvent 匹配的法术，调用 OnFire。</summary>
 		public static int NotifyTrigger(object theBoard, string theEventName, object thePayload = null)
 		{
 			BoardRuntime rt = GetRuntime(theBoard, false);
-			if (rt == null || string.IsNullOrEmpty(theEventName)) return 0;
-			SpellCast[] snapshot; lock (sGate) snapshot = rt.Casts.ToArray();
-			int fired = 0;
-			for (int i = 0; i < snapshot.Length; i++)
+			if (rt == null || string.IsNullOrEmpty(theEventName) || tTriggerDepth >= MaxTriggerDepth) return 0;
+			if (tTriggerDepth == 0) tTriggerAttemptsLeft = MaxTriggerAttemptsPerChain;
+			if (tTriggerAttemptsLeft <= 0) return 0;
+			tTriggerDepth++;
+			try
 			{
-				SpellCast c = snapshot[i];
-				if (c == null || c.State != SpellCastState.Dormant || c.Completed || c.Definition == null) continue;
-				SpellLifecycle lc = c.Definition.Lifecycle ?? new SpellLifecycle();
-				if (lc.Mode != SpellLifecycleMode.Triggered || string.IsNullOrEmpty(lc.TriggerEvent) || !string.Equals(lc.TriggerEvent, theEventName, StringComparison.OrdinalIgnoreCase)) continue;
-				if (FireDormant(rt, c, thePayload)) fired++;
+				SpellCast[] snapshot;
+				lock (sGate)
+				{
+					int first = 0;
+					while (first < rt.Casts.Count && !MatchesTrigger(rt.Casts[first], theEventName)) first++;
+					if (first == rt.Casts.Count) return 0;
+					snapshot = rt.Casts.ToArray();
+				}
+				int fired = 0;
+				for (int i = 0; i < snapshot.Length && tTriggerAttemptsLeft > 0; i++)
+				{
+					SpellCast c = snapshot[i];
+					if (!MatchesTrigger(c, theEventName)) continue;
+					if (FireDormant(rt, c, thePayload)) fired++;
+				}
+				return fired;
 			}
-			return fired;
+			finally { tTriggerDepth--; }
 		}
 
 		private static bool FireDormant(BoardRuntime rt, SpellCast cast, object payload)
 		{
-			SpellContext ctx = MakeContext(rt, cast);
 			SpellLifecycle lc = cast.Definition.Lifecycle ?? new SpellLifecycle();
-			if (lc.TriggerWhen != null)
+			if (cast.TriggerInProgress || (lc.Repeats > 0 && cast.TriggerCount >= lc.Repeats)) return false;
+			if (tTriggerDepth > 0) tTriggerAttemptsLeft--;
+			cast.TriggerInProgress = true;
+			try
 			{
-				bool pass = false;
-				try { pass = lc.TriggerWhen(ctx); } catch (Exception ex) { SpellLogger.Warn("TriggerWhen exception: " + ex.Message); }
-				if (!pass) return false;
+				SpellContext ctx = MakeContext(rt, cast);
+				if (lc.TriggerWhen != null)
+				{
+					bool pass = false;
+					try { pass = lc.TriggerWhen(ctx); } catch (Exception ex) { SpellLogger.Warn("TriggerWhen exception: " + ex.Message); }
+					if (!pass || cast.Completed) return false;
+				}
+				cast.TriggerCount++;
+				try { cast.Definition.Effect.OnFire(ctx, payload); }
+				catch (Exception ex) { SpellLogger.Warn("OnFire exception: " + ex.Message); }
+				if (lc.Repeats > 0 && cast.TriggerCount >= lc.Repeats) ExpireOrRemove(rt, cast, SpellCastState.Expired);
+				return true;
 			}
-			try { cast.Definition.Effect.OnFire(ctx, payload); }
-			catch (Exception ex) { SpellLogger.Warn("OnFire exception: " + ex.Message); }
-			cast.TriggerCount++;
-			if (lc.Repeats > 0 && cast.TriggerCount >= lc.Repeats) ExpireOrRemove(rt, cast, SpellCastState.Expired);
-			return true;
+			finally { cast.TriggerInProgress = false; }
+		}
+
+		// 每帧重新指向当前碰撞箱中心。飞行线段不越过中心，故线段到轴对齐碰撞箱
+		// 的最短距离必在终点取得，包含高速弹体在单帧中穿过整个目标的情况。
+		private static bool MoveProjectile(BoardRuntime rt, SpellCast cast, SpellLifecycle lc, ModVisualBounds target)
+		{
+			float tx = target.IsValid ? target.CenterX : cast.Aim.X;
+			float ty = target.IsValid ? target.CenterY : cast.Aim.Y;
+			float dx = tx - cast.ProjectileX, dy = ty - cast.ProjectileY;
+			float distance = (float)Math.Sqrt(dx * dx + dy * dy);
+			float speed = ModNativeWorldApi.DesignToScreenLength(rt.BoardObject, lc.ProjectileSpeed > 0f ? lc.ProjectileSpeed : 14f);
+			float radius = ModNativeWorldApi.DesignToScreenLength(rt.BoardObject, lc.ProjectileHitRadius > 0f ? lc.ProjectileHitRadius : 28f);
+			float fraction = distance <= speed || distance <= 0.001f ? 1f : speed / distance;
+			cast.ProjectileVelocityX = dx * fraction;
+			cast.ProjectileVelocityY = dy * fraction;
+			cast.ProjectileX += cast.ProjectileVelocityX;
+			cast.ProjectileY += cast.ProjectileVelocityY;
+			return target.IsValid ? target.DistanceTo(cast.ProjectileX, cast.ProjectileY) <= radius
+				: !cast.Aim.Valid || distance <= speed + radius;
 		}
 
 		// ================= tick 管线 =================
@@ -877,6 +1036,7 @@ namespace MagicEdition.Spells
 					if (due != null) rt.Pending.Remove(due);
 				}
 				if (due == null) break;
+				if (due.Context?.Cast?.Definition?.IsActive == false) continue;
 				actions++;
 				try { due.Effect.Apply(due.Context); } catch (Exception ex) { SpellLogger.Warn("Pending effect Apply exception: " + ex.Message); }
 				RaiseEffectApplied(due.Context.Cast, due.Effect, rt.BoardObject);
@@ -914,7 +1074,7 @@ namespace MagicEdition.Spells
 							continue;
 						}
 					}
-					if (cast.Binding == SpellBinding.Target && cast.Targets.Count > 0 && !cast.Targets.Any(t => t.IsValid))
+					if (mode != SpellLifecycleMode.Projectile && cast.Binding == SpellBinding.Target && cast.Targets.Count > 0 && !cast.Targets.Any(t => t.IsValid))
 					{
 						ExpireOrRemove(rt, cast, SpellCastState.Expired); actions++; continue;
 					}
@@ -944,22 +1104,20 @@ namespace MagicEdition.Spells
 							cast.State = SpellCastState.Active;
 							if (mode == SpellLifecycleMode.Channelled)
 							{
-				int duration = EffectiveDuration(ctx, lc, lc.DurationTicks);
+								int duration = EffectiveDuration(ctx, lc, lc.DurationTicks);
 								cast.RemainingTicks = duration;
 								cast.ExpiresAtTick = duration > 0 ? theTick + duration : 0;
 								int interval = lc.TickIntervalTicks > 0 ? lc.TickIntervalTicks : 0;
 								cast.NextTickAtTick = interval > 0 ? theTick + interval : -1;
 								cast.TriggerCount = 1;
-								bool ok = ApplyEffectWithEvent(rt, ctx, cast.Definition.Effect);
+								ApplyEffectWithEvent(rt, ctx, cast.Definition.Effect);
 								actions++;
-								if (ok && duration <= 0 && lc.Repeats <= 0) { /* channelled without duration: remains Active until interrupted */ }
 							}
 							else
 							{
 								bool ok = ApplyEffectWithEvent(rt, ctx, cast.Definition.Effect);
 								actions++;
-								cast.Completed = false;
-								FinishCast(rt, cast, SpellCastState.Expired, ok, string.Empty);
+								if (ok) FinishCast(rt, cast, SpellCastState.Expired, true, string.Empty);
 							}
 						}
 						continue;
@@ -984,26 +1142,29 @@ namespace MagicEdition.Spells
 					// 弹体旅行
 					if (mode == SpellLifecycleMode.Projectile)
 					{
-						if (!cast.ProjectileStarted) continue;
-						cast.ProjectileX += cast.ProjectileVelocityX;
-						cast.ProjectileY += cast.ProjectileVelocityY;
-						float hitRadius = ModNativeWorldApi.DesignToScreenLength(rt.BoardObject, lc.ProjectileHitRadius > 0f ? lc.ProjectileHitRadius : 28f);
-						float tx = cast.Aim.X, ty = cast.Aim.Y; bool hasTarget = false;
-						SpellTarget primary = default(SpellTarget);
+						// 旧档弹体可能没有到期帧，按已飞行时间补上上限。
+						if (cast.ExpiresAtTick <= 0) cast.ExpiresAtTick = cast.StartedTick + DefaultProjectileLifetimeTicks;
+						cast.RemainingTicks = Math.Max(0, cast.ExpiresAtTick - theTick);
+						if (!cast.ProjectileStarted || theTick > cast.ExpiresAtTick)
+						{
+							FinishCast(rt, cast, SpellCastState.Expired, false, "projectile-timeout"); actions++; continue;
+						}
+						ModVisualBounds target = default(ModVisualBounds);
 						if (cast.Binding == SpellBinding.Target && cast.Targets.Count > 0)
 						{
-							primary = cast.Targets.FirstOrDefault(t => t.IsValid);
-							if (primary.IsValid) { tx = primary.VisualCenterX; ty = primary.VisualCenterY; hasTarget = true; }
+							SpellTarget primary = cast.Targets.FirstOrDefault(t => t.IsValid);
+							if (primary.IsValid) primary.TryGetVisualBounds(out target);
 							else if (lc.ProjectileLostTarget == ProjectileLostTargetBehavior.Fizzle) { FinishCast(rt, cast, SpellCastState.Expired, false, "projectile-target-lost"); actions++; continue; }
 						}
-						float dx = tx - cast.ProjectileX, dy = ty - cast.ProjectileY;
-						if (hasTarget) { float len = (float)Math.Sqrt(dx * dx + dy * dy); float speed = ModNativeWorldApi.DesignToScreenLength(rt.BoardObject, lc.ProjectileSpeed > 0f ? lc.ProjectileSpeed : 14f); if (len > 0.001f) { cast.ProjectileVelocityX = dx / len * speed; cast.ProjectileVelocityY = dy / len * speed; } }
-						// 追踪目标的弹体命中以图像/原版碰撞箱为准，落点弹体仍按到瞄点距离。
-						bool reached = (tx == 0f && ty == 0f && !cast.Aim.Valid) || (hasTarget ? primary.DistanceToPoint(cast.ProjectileX, cast.ProjectileY) <= hitRadius : Math.Sqrt(dx * dx + dy * dy) <= hitRadius);
-						if (reached)
+						if (MoveProjectile(rt, cast, lc, target))
 						{
-							bool ok = ApplyEffectWithEvent(rt, ctx, cast.Definition.Effect);
-							FinishCast(rt, cast, SpellCastState.Expired, ok, string.Empty);
+							if (ApplyEffectWithEvent(rt, ctx, cast.Definition.Effect))
+								FinishCast(rt, cast, SpellCastState.Expired, true, string.Empty);
+							actions++;
+						}
+						else if (cast.RemainingTicks == 0)
+						{
+							FinishCast(rt, cast, SpellCastState.Expired, false, "projectile-timeout");
 							actions++;
 						}
 						continue;
@@ -1015,9 +1176,10 @@ namespace MagicEdition.Spells
 						cast.PendingApplyAtTick = -1;
 						bool applyOk = ApplyEffectWithEvent(rt, ctx, cast.Definition.Effect);
 						actions++;
+						if (!applyOk) continue;
 						if (cast.ExpiresAtTick <= 0)
 						{
-							FinishCast(rt, cast, SpellCastState.Expired, applyOk, string.Empty);
+							FinishCast(rt, cast, SpellCastState.Expired, true, string.Empty);
 							continue;
 						}
 						cast.NextTickAtTick = lc.TickIntervalTicks > 0 ? theTick + lc.TickIntervalTicks : -1;
@@ -1052,6 +1214,52 @@ namespace MagicEdition.Spells
 			return actions;
 		}
 
+		// 在目录锁之外执行。先使所有快照失效，再调用清理钩子，避免卸载过程再入旧法术。
+		internal static void RetireDefinitions(SpellDefinition[] definitions, string owner = null)
+		{
+			if (definitions.Length == 0 && string.IsNullOrEmpty(owner)) return;
+			var retired = new HashSet<SpellDefinition>(definitions);
+			bool Matches(SpellDefinition d) => d != null && (retired.Contains(d) ||
+				(owner != null && string.Equals(owner, d.OwnerId, StringComparison.OrdinalIgnoreCase)));
+			var cleanup = new List<(BoardRuntime runtime, SpellCast cast)>();
+			lock (sGate)
+			{
+				foreach (var entry in sRuntimes)
+				{
+					BoardRuntime rt = entry.Value;
+					foreach (SpellCast cast in rt.Casts)
+					{
+						if (!Matches(cast?.Definition) || cast.Completed) continue;
+						cast.Definition.IsActive = false;
+						cast.Completed = true;
+						cast.State = SpellCastState.Removed;
+						cleanup.Add((rt, cast));
+					}
+					rt.Casts.RemoveAll(c => Matches(c?.Definition));
+					rt.Pending.RemoveAll(p => Matches(p?.Context?.Cast?.Definition));
+					rt.CodeVisuals.RemoveAll(v => Matches(v?.Definition));
+					foreach (var def in definitions)
+					{
+						string id = def.Id;
+						rt.Charged.Remove(id);
+						rt.Charges.Remove(id);
+						rt.ChargeMax.Remove(id);
+						rt.Cooldowns.Remove(id);
+						rt.Cooldowns.Remove("cost:" + id);
+						rt.CooldownOwners.Remove(id);
+						rt.CooldownOwners.Remove("cost:" + id);
+					}
+					foreach (var bank in rt.Charged.Values) bank.RemoveAll(c => Matches(c?.Definition));
+				}
+			}
+			SpellBindings.RemoveInactiveDefinitions();
+			foreach (var item in cleanup)
+			{
+				try { item.cast.Definition.Effect?.OnRemove(MakeContext(item.runtime, item.cast)); }
+				catch (Exception ex) { SpellLogger.Warn("retired spell cleanup: " + ex.Message); }
+			}
+		}
+
 		/// <summary>仅清理法术主运行时（施法/冷却/充能/视觉/延迟队列）；不清理 ReactionRegistry、AutoCast、SpellBindings、ResourceRegistry。完整棋盘清理请用 MagicGameplay.ClearBoardRuntime。</summary>
 		public static int ClearBoard(object theBoard, bool theNotifyEvents = false)
 		{
@@ -1071,7 +1279,7 @@ namespace MagicEdition.Spells
 			}
 			lock (sGate)
 			{
-			rt.Casts.Clear(); rt.Charged.Clear(); rt.Pending.Clear(); rt.Cooldowns.Clear(); rt.Charges.Clear(); rt.ChargeMax.Clear(); rt.Visuals.Clear(); rt.CodeVisuals.Clear(); rt.DeferredOperations.Clear();
+				rt.Casts.Clear(); rt.Charged.Clear(); rt.Pending.Clear(); rt.Cooldowns.Clear(); rt.CooldownOwners.Clear(); rt.Charges.Clear(); rt.ChargeMax.Clear(); rt.Visuals.Clear(); rt.CodeVisuals.Clear(); rt.DeferredOperations.Clear();
 			}
 			sRuntimes.Remove(theBoard);
 			return n;

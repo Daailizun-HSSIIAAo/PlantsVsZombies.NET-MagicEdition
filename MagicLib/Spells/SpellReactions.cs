@@ -63,7 +63,20 @@ namespace MagicEdition.Spells
 		public static int TotalReactionsSuppressed;
 		private static readonly OwnedSpellEvent<EventHandler<ReactionTriggeredEventArgs>> sTriggered = new OwnedSpellEvent<EventHandler<ReactionTriggeredEventArgs>>();
 		public static event EventHandler<ReactionTriggeredEventArgs> ReactionTriggered { add { sTriggered.Add(value); } remove { sTriggered.Remove(value); } }
-		public static int RemoveHandlersByOwner(string ownerId) { int n = sTriggered.RemoveByOwner(ownerId); lock (sGate) n += sRules.RemoveAll(r => string.Equals(r.OwnerId, ownerId, StringComparison.OrdinalIgnoreCase)); return n; }
+		public static int RemoveHandlersByOwner(string ownerId)
+		{
+			int n = sTriggered.RemoveByOwner(ownerId);
+			SpellDefinition[] removed;
+			lock (sGate)
+			{
+				removed = sRules.Where(r => string.Equals(r.OwnerId, ownerId, StringComparison.OrdinalIgnoreCase))
+					.Select(r => r.ReactionSpell).Where(d => d != null).ToArray();
+				foreach (var d in removed) d.IsActive = false;
+				n += sRules.RemoveAll(r => string.Equals(r.OwnerId, ownerId, StringComparison.OrdinalIgnoreCase));
+			}
+			SpellSystem.RetireDefinitions(removed);
+			return n;
+		}
 
 		public static ReactionRule RegisterReaction(ReactionRule theRule)
 		{
@@ -81,11 +94,18 @@ namespace MagicEdition.Spells
 			def.OwnerId = owner; def.Id = "reaction:" + id; def.Name = theRule.Outcome.Name; def.Description = theRule.Outcome.Description;
 			def.Targeting = SpellTargetingMode.Entity; def.Effect = theRule.Effect ?? new ActionEffect(null); def.Cost = null; def.Lifecycle = new SpellLifecycle { Mode = SpellLifecycleMode.Instant, Binding = SpellBinding.Target, PersistAcrossSave = false };
 			theRule.ReactionSpell = def;
+			SpellDefinition replaced;
 			lock (sGate)
 			{
+				var previous = sRules.FirstOrDefault(r => string.Equals(r.Id, id, StringComparison.OrdinalIgnoreCase));
+				if (previous != null && !string.Equals(previous.OwnerId, owner, StringComparison.OrdinalIgnoreCase))
+					throw new InvalidOperationException("Reaction Id collision: " + id);
+				replaced = previous?.ReactionSpell;
+				if (replaced != null && !ReferenceEquals(replaced, def)) replaced.IsActive = false;
 				sRules.RemoveAll(r => string.Equals(r.Id, id, StringComparison.OrdinalIgnoreCase));
 				sRules.Add(theRule);
 			}
+			if (replaced != null && !ReferenceEquals(replaced, def)) SpellSystem.RetireDefinitions(new[] { replaced });
 			return theRule;
 		}
 

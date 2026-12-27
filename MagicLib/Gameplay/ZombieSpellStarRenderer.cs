@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Reflection;
 using Lawn.Modding;
 using MagicEdition.Spells;
 using Sexy;
@@ -36,19 +37,19 @@ namespace MagicEdition.Gameplay
 		private static ModConfigItem sConfigItem;
 		private static string sRegisteredDrawNs = string.Empty;
 
-		// 五角星 10 个顶点的单位坐标（外/内交替，从正上方开始，预计算避免每帧重复三角运算）
-		private static readonly float[] sVertX;
-		private static readonly float[] sVertY;
+		// 五角星 10 个顶点的像素偏移（外/内交替，从正上方开始，预计算避免每帧重复三角运算）
+		private static readonly int[] sVertX;
+		private static readonly int[] sVertY;
 
 		static ZombieSpellStarRenderer()
 		{
-			sVertX = new float[10]; sVertY = new float[10];
+			sVertX = new int[10]; sVertY = new int[10];
 			for (int k = 0; k < 10; k++)
 			{
 				double a = -Math.PI * 0.5 + k * Math.PI / 5.0;
 				float len = (k % 2 == 0) ? 1f : 0.48f;
-				sVertX[k] = (float)Math.Cos(a) * len;
-				sVertY[k] = (float)Math.Sin(a) * len;
+				sVertX[k] = (int)Math.Round((float)Math.Cos(a) * len * StarOuterRadius);
+				sVertY[k] = (int)Math.Round((float)Math.Sin(a) * len * StarOuterRadius);
 			}
 		}
 
@@ -120,17 +121,33 @@ namespace MagicEdition.Gameplay
 		public static List<StarMarker> BuildMarkers(object board)
 		{
 			List<StarMarker> result = new List<StarMarker>();
-			if (board == null) return result;
-			ModZombieView[] zombies;
-			try { zombies = ModSceneApi.GetZombies(board, false); }
-			catch { return result; }
+			if (board != null) VisitMarkers(board, result);
+			return result;
+		}
 
+		// The public query owns its results. Actual painting needs no intermediate marker objects.
+		private static void VisitMarkers(object board, List<StarMarker> result)
+		{
+			using var snapshot = SpellBindings.RentZombieSpells();
+			try { snapshot.Capture(board); }
+			catch (Exception ex) { SpellLogger.Warn("Star marker binding query failed: " + ex.Message); }
+			if (snapshot.Count == 0 && !ZombieSpellRollModule.HasRollStates(board)) return;
+			var zombies = snapshot.Zombies;
+			try { ModSceneApi.ForEachZombie(board, snapshot.AddZombie); }
+			catch { return; }
+			if (zombies.Count == 0) return;
+			result?.EnsureCapacity(Math.Min(snapshot.Count, 4096));
+			var draw = result == null ? StarGlyph.Draw : null;
+			var held = snapshot.Held;
+			var byZombie = snapshot.Groups;
 			foreach (ModZombieView zv in zombies)
 			{
 				object rawZombie = zv.Zombie;
 				if (rawZombie == null || ModWaveApi.IsNonGameplayZombie(rawZombie)) continue;
-				List<SpellDefinition> held = ZombieSpellRollModule.GetHeldSpells(board, rawZombie);
-				if (held == null || held.Count == 0) continue;
+				IReadOnlyList<SpellDefinition> bound = Array.Empty<SpellDefinition>();
+				if (byZombie.TryGetValue(rawZombie, out var group)) bound = group;
+				ZombieSpellRollModule.CollectHeldSpells(board, rawZombie, held, bound);
+				if (held.Count == 0) continue;
 
 				ModVisualBounds b = default(ModVisualBounds);
 				try { b = ModVisualBoundsApi.GetEntityBounds(board, rawZombie); } catch { }
@@ -143,10 +160,10 @@ namespace MagicEdition.Gameplay
 					int col = i % StarsPerRow, row = i / StarsPerRow;
 					int cx = (int)Math.Round(b.X + StarOffsetFromLeft + col * StarSpacingX);
 					int cy = (int)Math.Round(b.Y + StarOffsetFromTop + row * StarSpacingY);
-					result.Add(new StarMarker { X = cx, Y = cy, Color = GetStarColor(def.Power), Power = def.Power, SpellId = def.Id });
+					if (result == null) draw(cx, cy, GetStarColor(def.Power));
+					else result.Add(new StarMarker { X = cx, Y = cy, Color = GetStarColor(def.Power), Power = def.Power, SpellId = def.Id });
 				}
 			}
-			return result;
 		}
 
 		private static void DrawWorldCallback(ModDrawContext ctx)
@@ -156,26 +173,65 @@ namespace MagicEdition.Gameplay
 			if (board == null) return;
 			try
 			{
-				List<StarMarker> markers = BuildMarkers(board);
-				foreach (StarMarker m in markers) DrawSmallStar(m.X, m.Y, StarOuterRadius, m.Color);
+				VisitMarkers(board, null);
 			}
 			catch (Exception ex) { SpellLogger.Warn("ZombieSpellStarRenderer draw exception isolated: " + ex.Message); }
 		}
 
-		/// <summary>用原语线条与中心填充画一颗小而清晰的五角星（10 段轮廓 + 5 条臂 + 中心填充）。</summary>
-		private static void DrawSmallStar(int cx, int cy, float outerRadius, SexyColor color)
+		// 仅首次实际绘制时查询宿主能力；旧宿主直接使用原有画法，BuildMarkers 不依赖绘图设备。
+		private static class StarGlyph
 		{
-			int px = cx + (int)Math.Round(sVertX[9] * outerRadius), py = cy + (int)Math.Round(sVertY[9] * outerRadius);
+			internal static readonly Action<int, int, SexyColor> Draw;
+
+			static StarGlyph()
+			{
+				Draw = DrawSmallStar;
+				try
+				{
+					var compiler = typeof(ModDrawApi).GetMethod("CompileLineGlyph",
+						BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Static, null, new[] { typeof(int[]) }, null);
+					if (compiler?.Invoke(null, new object[] { BuildStarParts() }) is Action<int, int, SexyColor> draw)
+						Draw = draw;
+				}
+				catch (Exception ex) { SpellLogger.Warn("Cannot precompute star geometry: " + ex.Message); }
+			}
+		}
+
+		// 与 DrawSmallStar 的图元顺序一致，所有坐标为相对中心的整数像素。
+		internal static int[] BuildStarParts()
+		{
+			int[] parts = new int[21 * 5];
+			int index = 0;
+			void Add(int x1, int y1, int x2, int y2, int width)
+			{
+				parts[index++] = x1; parts[index++] = y1;
+				parts[index++] = x2; parts[index++] = y2; parts[index++] = width;
+			}
 			for (int k = 0; k < 10; k++)
 			{
-				int vx = cx + (int)Math.Round(sVertX[k] * outerRadius), vy = cy + (int)Math.Round(sVertY[k] * outerRadius);
+				int prev = (k + 9) % 10;
+				Add(sVertX[prev], sVertY[prev], sVertX[k], sVertY[k], 1);
+				if ((k & 1) == 1) Add(0, 0, sVertX[k], sVertY[k], 2);
+			}
+			for (int k = 0; k < 10; k += 2) Add(0, 0, sVertX[k], sVertY[k], 2);
+			Add(-2, -2, 4, 4, 0);
+			return parts;
+		}
+
+		/// <summary>用原语线条与中心填充画一颗小而清晰的五角星（10 段轮廓 + 5 条臂 + 中心填充）。</summary>
+		private static void DrawSmallStar(int cx, int cy, SexyColor color)
+		{
+			int px = cx + sVertX[9], py = cy + sVertY[9];
+			for (int k = 0; k < 10; k++)
+			{
+				int vx = cx + sVertX[k], vy = cy + sVertY[k];
 				ModDrawApi.DrawLine(px, py, vx, vy, 1, color);
 				if ((k & 1) == 1) ModDrawApi.DrawLine(cx, cy, vx, vy, 2, color); // 内凹顶点再向中心补粗线，增强五角填充感
 				px = vx; py = vy;
 			}
 			for (int k = 0; k < 10; k += 2)
 			{
-				int tx = cx + (int)Math.Round(sVertX[k] * outerRadius), ty = cy + (int)Math.Round(sVertY[k] * outerRadius);
+				int tx = cx + sVertX[k], ty = cy + sVertY[k];
 				ModDrawApi.DrawLine(cx, cy, tx, ty, 2, color); // 5 个星角中心线
 			}
 			ModDrawApi.FillRect(cx - 2, cy - 2, 4, 4, color);

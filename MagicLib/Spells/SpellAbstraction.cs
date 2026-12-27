@@ -109,7 +109,12 @@ namespace MagicEdition.Spells
 		public string FailureReason = string.Empty;
 
 		/// <summary>声明该法术无需支付 Definition.Cost。</summary>
-		public bool NoCost() { if (this.Cast != null) this.Cast.Paid = true; this.CostPaid = true; return true; }
+		public bool NoCost()
+		{
+			if (Cast != null && !CostPaid) { Cast.Paid = true; Cast.PaidCost = new NoneCost(); }
+			CostPaid = true;
+			return true;
+		}
 		/// <summary>只检查是否付得起，不扣费；供副作用内部先做无副作用校验。</summary>
 		public bool CanAffordCost(SpellCost explicitCost = null)
 		{
@@ -123,22 +128,20 @@ namespace MagicEdition.Spells
 		{
 			if (this.CostPaid) return true;
 			SpellCost cost = explicitCost ?? (this.Definition != null ? this.Definition.Cost : null);
-			if (cost == null || cost is NoneCost) { if (this.Cast != null) this.Cast.Paid = true; this.CostPaid = true; return true; }
-			if (this.Cast != null && this.Cast.Variables.TryGetValue("__code_cost_waived", out object waived) && waived is bool && (bool)waived) { this.Cast.Paid = true; this.CostPaid = true; return true; }
+			if (cost == null || cost is NoneCost) return NoCost();
+			if (this.Cast != null && this.Cast.Variables.TryGetValue("__code_cost_waived", out object waived) && waived is true) return NoCost();
 			bool ok = false;
 			try { ok = cost.CanAfford(this.BoardObject, this.Cast) && cost.TryPay(this.BoardObject, this.Cast); }
 			catch (Exception ex) { SpellLogger.Warn("SideEffect PayCost exception: " + ex.Message); ok = false; }
 			if (!ok) { this.Fail("cannot-afford"); return false; }
-			if (this.Cast != null) this.Cast.Paid = true;
+			if (Cast != null) { Cast.PaidCost = cost; Cast.Paid = true; Cast.Refunded = false; }
 			this.CostPaid = true; return true;
 		}
 		/// <summary>在副作用内主动退款（通常由框架在打断/移除时自动处理已支付的 Definition.Cost）。</summary>
 		public void RefundCost()
 		{
-			SpellCost cost = this.Definition != null ? this.Definition.Cost : null;
-			if (cost == null || this.Cast == null || !this.Cast.Paid || this.Cast.Refunded) return;
-			try { cost.Refund(this.BoardObject, this.Cast); this.Cast.Refunded = true; this.CostPaid = false; }
-			catch (Exception ex) { SpellLogger.Warn("SideEffect RefundCost exception: " + ex.Message); }
+			SpellSystem.RefundPaidCost(BoardObject, Definition, Cast, false);
+			if (Cast?.Refunded == true) CostPaid = false;
 		}
 		/// <summary>让本次副作用失败：不会触发效果，框架以失败结束该次施法。</summary>
 		public void Fail(string reason) { this.Failed = true; this.FailureReason = string.IsNullOrEmpty(reason) ? "side-effect-failed" : reason; if (this.Cast != null) this.Cast.Variables["__side_effect_failed"] = this.FailureReason; }

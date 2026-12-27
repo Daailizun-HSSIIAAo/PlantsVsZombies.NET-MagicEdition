@@ -90,7 +90,7 @@ namespace MagicEdition.Gameplay
 			{
 				if (info == null || info.Spell == null) continue;
 				if (!string.Equals(info.Spell.Id, spellId, StringComparison.OrdinalIgnoreCase)) continue;
-				if (info.Bound.Kind == SpellEntityKind.Zombie && info.Bound.Zombie != null && ReferenceEquals(info.Bound.Zombie.Zombie, raw)) return info.PersistId ?? string.Empty;
+				if (info.Bound.Kind == SpellEntityKind.Zombie && ReferenceEquals(info.Bound.Zombie.Zombie, raw)) return info.PersistId ?? string.Empty;
 			}
 			return string.Empty;
 		}
@@ -481,7 +481,7 @@ namespace MagicEdition.Gameplay
 			MagicSelfTest.Check("RB09 chuansuo: passes plant on contact (teleport past cell), 3s cooldown blocks chain cast, shuttle factor x0.8 each pass with effective speed floored at 1x, buffed 3x*0.64=1.92 [" + rb09Diag + "]", rb09);
 
 			// ---- RB10 呼风速行合成：风行+呼风 -> 呼啸（每 3s/最多3次）；3×3 含自身前进1格 + 共享 3x/2x/1.5x；第3次后自杀不触发亡语 ----
-			bool rb10a = false, rb10b = false, rb10c = false, rb10d = false;
+			bool rb10a = false, rb10b = false, rb10c = false;
 			string rb10Diag = "";
 			object b10 = MagicSelfTest.NewBoard(0);
 			SpellDefinition dummyDeath = null;

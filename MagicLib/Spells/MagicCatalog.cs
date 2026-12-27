@@ -22,17 +22,21 @@ namespace MagicEdition.Spells
 			if (string.IsNullOrEmpty(owner) || owner == "unknown") owner = "magic_edition";
 			string id = theDefinition.Id.Trim();
 			if (id.IndexOf(':') < 0) id = owner + ":" + id;
-			theDefinition.Id = id; theDefinition.OwnerId = owner; theDefinition.IsActive = true;
+			theDefinition.Id = id; theDefinition.OwnerId = owner;
 			// 僵尸绑定一律被动；非玩家可用法术不允许配置解锁条件（只能游戏中遇到并使用后自动解锁）。
 			if (theDefinition.IsZombieBound) theDefinition.Activation = SpellActivationMode.Passive;
 			if (!theDefinition.IsUsableBy(SpellUsageFlags.Player)) { theDefinition.UnlockCondition = null; theDefinition.StartsUnlocked = false; theDefinition.UnlockHint = "在游戏内遇到并使用该法术后自动解锁"; }
+			SpellDefinition existing;
 			lock (sGate)
 			{
-				SpellDefinition existing;
 				if (sDefs.TryGetValue(id, out existing) && existing != null && !string.Equals(existing.OwnerId, owner, StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("Spell Id collision: " + id);
+				if (existing != null && !ReferenceEquals(existing, theDefinition)) existing.IsActive = false;
+				theDefinition.IsActive = true;
 				sDefs[id] = theDefinition;
 			}
-			try { SpellFusion.RefreshInferredPowers(); } catch { } // 产物/原料晚于配方注册时也能及时补算推断法强
+			if (existing != null && !ReferenceEquals(existing, theDefinition)) SpellSystem.RetireDefinitions(new[] { existing });
+			SpellFusion.RefreshInferredPowers();
+			MagicProfileStore.OnSpellRegistered(theDefinition);
 			return theDefinition;
 		}
 
@@ -49,10 +53,62 @@ namespace MagicEdition.Spells
 				return null;
 			}
 		}
-		public static SpellDefinition[] All() { lock (sGate) return sDefs.Values.Where(d => d != null && d.IsActive).OrderBy(d => d.Id).ToArray(); }
-		public static int RemoveByOwner(string ownerId) { if (string.IsNullOrEmpty(ownerId)) return 0; lock (sGate) { List<string> keys = sDefs.Where(kv => string.Equals(kv.Value.OwnerId, ownerId, StringComparison.OrdinalIgnoreCase)).Select(kv => kv.Key).ToList(); foreach (string k in keys) sDefs.Remove(k); return keys.Count; } }
-		public static bool Unregister(string theId) { if (string.IsNullOrWhiteSpace(theId)) return false; lock (sGate) { string key = theId.Trim(); foreach (string k in sDefs.Keys.Where(k => string.Equals(k, key, StringComparison.OrdinalIgnoreCase)).ToList()) { sDefs.Remove(k); return true; } return false; } }
-		public static int Clear() { lock (sGate) { int n = sDefs.Count; sDefs.Clear(); return n; } }
+		public static SpellDefinition[] All()
+		{
+			lock (sGate) return sDefs.Count == 0 ? Array.Empty<SpellDefinition>() :
+				sDefs.Values.Where(d => d != null && d.IsActive).OrderBy(d => d.Id).ToArray();
+		}
+
+		// 定义字段可由 MOD 原地修改。每步检查当前值，有匹配时才建立原顺序的完整快照。
+		internal static SpellDefinition[] ForDeclarativeAutoCast()
+		{
+			lock (sGate)
+			{
+				foreach (var d in sDefs.Values)
+					if (d != null && d.IsActive && d.HasDeclarativeAutoCast && d.EffectiveActivation == SpellActivationMode.Passive)
+						return All();
+				return Array.Empty<SpellDefinition>();
+			}
+		}
+		public static int RemoveByOwner(string ownerId)
+		{
+			if (string.IsNullOrEmpty(ownerId)) return 0;
+			SpellDefinition[] removed;
+			lock (sGate)
+			{
+				removed = sDefs.Values.Where(d => string.Equals(d.OwnerId, ownerId, StringComparison.OrdinalIgnoreCase)).ToArray();
+				foreach (var def in removed) { def.IsActive = false; sDefs.Remove(def.Id); }
+			}
+			SpellSystem.RetireDefinitions(removed, ownerId);
+			if (removed.Length != 0) SpellFusion.RefreshInferredPowers();
+			return removed.Length;
+		}
+		public static bool Unregister(string theId)
+		{
+			if (string.IsNullOrWhiteSpace(theId)) return false;
+			SpellDefinition def;
+			lock (sGate)
+			{
+				if (!sDefs.Remove(theId.Trim(), out def)) return false;
+				def.IsActive = false;
+			}
+			SpellSystem.RetireDefinitions(new[] { def });
+			SpellFusion.RefreshInferredPowers();
+			return true;
+		}
+		public static int Clear()
+		{
+			SpellDefinition[] removed;
+			lock (sGate)
+			{
+				removed = sDefs.Values.ToArray();
+				foreach (var d in removed) d.IsActive = false;
+				sDefs.Clear();
+			}
+			SpellSystem.RetireDefinitions(removed);
+			if (removed.Length != 0) SpellFusion.RefreshInferredPowers();
+			return removed.Length;
+		}
 	}
 
 	public static class MagicLoc

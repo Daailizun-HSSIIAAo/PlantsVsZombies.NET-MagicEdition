@@ -784,15 +784,23 @@ namespace MagicEdition.Spells
 		/// <summary>全部种类存活实体快照（谓词/区域/随机选择器的统一底座）。</summary>
 		public SpellTarget[] GetAllTargets()
 		{
-			List<SpellTarget> list = new List<SpellTarget>();
-			if (!this.IsValid) return list.ToArray();
-			list.AddRange(this.GetPlants());
-			list.AddRange(this.GetZombies());
-			list.AddRange(this.GetProjectiles());
-			list.AddRange(this.GetCoins());
-			list.AddRange(this.GetGridItems());
-			list.AddRange(this.GetLawnMowers());
-			return list.ToArray();
+			if (!this.IsValid) return Array.Empty<SpellTarget>();
+			// 按原顺序取六类快照，只分配一次最终目标数组，避免区域法术逐类扩容和复制。
+			var plants = ModSceneApi.GetPlants(BoardObject);
+			var zombies = ModSceneApi.GetZombies(BoardObject);
+			var projectiles = ModSceneApi.GetProjectiles(BoardObject);
+			var coins = GetCoins();
+			var gridItems = GetGridItems();
+			var mowers = GetLawnMowers();
+			var result = new SpellTarget[plants.Length + zombies.Length + projectiles.Length + coins.Length + gridItems.Length + mowers.Length];
+			int i = 0;
+			foreach (var plant in plants) result[i++] = SpellTarget.FromPlant(plant);
+			foreach (var zombie in zombies) result[i++] = SpellTarget.FromZombie(zombie);
+			foreach (var projectile in projectiles) result[i++] = SpellTarget.FromProjectile(projectile);
+			coins.CopyTo(result, i);
+			gridItems.CopyTo(result, i + coins.Length);
+			mowers.CopyTo(result, i + coins.Length + gridItems.Length);
+			return result;
 		}
 
 		/// <summary>格位合法性（占格/植物/障碍/地形）：自定义障碍不会自动占据原版格，因此由法术门面统一判定。</summary>

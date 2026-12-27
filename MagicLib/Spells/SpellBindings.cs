@@ -1,4 +1,5 @@
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
@@ -194,6 +195,7 @@ namespace MagicEdition.Spells
 		/// 仅当原绑定全部为可序列化的标量配置（如普通 Interval）时才为 false，可无工厂自动重建。
 		/// </summary>
 		public bool RequiresFactory = true;
+		public bool CountActiveCasts = true;
 		public List<string> ConditionIds = new List<string>();
 		public int CastsDone, NextTickIn = -1, NextConditionIn = -1, ReadyIn = -1, JitterSeed;
 	}
@@ -208,9 +210,97 @@ namespace MagicEdition.Spells
 		{
 			public long Id; public string OwnerId = string.Empty; public object BoardObject; public SpellBoard Board; public SpellTarget Bound; public object RawKey;
 			public SpellDefinition Def; public SpellBindingOptions Opt; public int NextTick = -1, NextConditionTick = -1, ReadyTick; public int CastsDone; public int JitterSeed; public Random JitterRng;
-			public SpellAimPoint LastAim; public bool HasLastAim; public bool Invalid;
+			public SpellAimPoint LastAim; public bool HasLastAim; public bool Invalid, Busy;
 		}
-		private sealed class BoardState { public readonly List<Binding> Bindings = new List<Binding>(); }
+		private sealed class BoardState
+		{
+			public readonly List<Binding> Bindings = new List<Binding>();
+			// RawKey 在绑定期间不变。只索引实体与添加顺序，不缓存 MOD 可随时修改的触发选项。
+			// 所有结构修改均持有 sGate；事件分发在锁内复制对应实体的快照后再调用外部代码。
+			public readonly Dictionary<object, List<Binding>> ByEntity = new(ReferenceEqualityComparer.Instance);
+
+			public void Add(Binding item)
+			{
+				Bindings.Add(item);
+				if (item.RawKey == null) return;
+				if (!ByEntity.TryGetValue(item.RawKey, out var group))
+					ByEntity.Add(item.RawKey, group = new List<Binding>(3));
+				group.Add(item);
+			}
+
+			private void Unindex(Binding item)
+			{
+				if (item.RawKey == null || !ByEntity.TryGetValue(item.RawKey, out var group)) return;
+				group.Remove(item);
+				if (group.Count == 0) ByEntity.Remove(item.RawKey);
+			}
+
+			public void Remove(Binding item)
+			{
+				if (Bindings.Remove(item)) Unindex(item);
+			}
+
+			public int RemoveAll(Predicate<Binding> predicate)
+			{
+				int kept = 0;
+				for (int i = 0; i < Bindings.Count; i++)
+				{
+					Binding item = Bindings[i];
+					if (predicate(item)) { Unindex(item); continue; }
+					if (i != kept) Bindings[kept] = item;
+					kept++;
+				}
+				int removed = Bindings.Count - kept;
+				if (removed != 0) Bindings.RemoveRange(kept, removed);
+				return removed;
+			}
+
+			public int BudgetTick = -1, Successful, Reserved;
+			public long NextDueId;
+			public void UpdateBudget(int now)
+			{
+				if (BudgetTick != now) { BudgetTick = now; Successful = 0; }
+				sCastsThisTick = Successful;
+			}
+			public bool Full => Successful + Reserved >= Math.Max(1, MaxCastsPerTick);
+		}
+
+		// 回调可重入并修改绑定表。每层独占一份引用快照，归还时清空，不能跨帧保留棋盘。
+		private readonly ref struct BindingBatch
+		{
+			private readonly Binding[] items;
+			public readonly int Length;
+			public Binding this[int index] => items[index];
+
+			public BindingBatch(BoardState state, SpellBindingTriggers trigger = SpellBindingTriggers.None, object raw = null)
+			{
+				lock (sGate)
+				{
+					var list = state.Bindings;
+					if (raw != null && !state.ByEntity.TryGetValue(raw, out list)) return;
+					if (list.Count == 0) return;
+					if (trigger != SpellBindingTriggers.None)
+					{
+						// 无监听时不必扫描场上所有实体取事件来源。触发后仍逐项读取可变选项。
+						int i = 0;
+						for (; i < list.Count; i++)
+						{
+							var b = list[i];
+							if (!b.Invalid && !b.Busy && (b.Opt.Triggers & trigger) != 0) break;
+						}
+						if (i == list.Count) return;
+					}
+					Length = list.Count;
+					items = ArrayPool<Binding>.Shared.Rent(Length);
+					list.CopyTo(items);
+				}
+			}
+
+			public void Dispose()
+			{
+				if (items != null) ArrayPool<Binding>.Shared.Return(items, clearArray: true);
+			}
+		}
 		private sealed class PendingRestore
 		{
 			public WeakReference BoardRef;
@@ -241,7 +331,7 @@ namespace MagicEdition.Spells
 			if (s == null && create) { s = new BoardState(); sBoards.Add(board, s); }
 			return s;
 		}
-		private static object RawOf(SpellTarget t)
+		internal static object RawOf(SpellTarget t)
 		{
 			if (!t.IsValid) return null;
 			switch (t.Kind)
@@ -274,12 +364,13 @@ namespace MagicEdition.Spells
 		private static SpellAimPoint AimFromTarget(SpellBoard board, SpellTarget t)
 		{
 			if (!t.IsValid || board == null || !board.IsValid) return default(SpellAimPoint);
-			int row = t.Row, col = t.Col;
-			if (t.Kind == SpellEntityKind.Zombie) { row = t.Row; col = ModNativeWorldApi.PixelToGridX(board.BoardObject, (int)t.X, (int)t.Y); }
-			if (row < 0 || row >= board.Rows) { try { row = ModNativeWorldApi.PixelToGridY(board.BoardObject, (int)t.X, (int)t.Y); } catch { } }
-			if (row < 0 || row >= board.Rows) row = 0;
+			float x = t.X, y = t.Y;
+			int row = t.Row, col = t.Kind == SpellEntityKind.Zombie ? ModNativeWorldApi.PixelToGridX(board.BoardObject, (int)x, (int)y) : t.Col;
+			int rows = board.Rows;
+			if (row < 0 || row >= rows) { try { row = ModNativeWorldApi.PixelToGridY(board.BoardObject, (int)x, (int)y); } catch { } }
+			if (row < 0 || row >= rows) row = 0;
 			if (col < 0 || col >= board.Columns) col = 0;
-			return new SpellAimPoint { Valid = true, Row = row, Col = col, X = t.X, Y = t.Y };
+			return new SpellAimPoint { Valid = true, Row = row, Col = col, X = x, Y = y };
 		}
 		// ================= 绑定入口 =================
 		[MethodImpl(MethodImplOptions.NoInlining)]
@@ -349,7 +440,7 @@ namespace MagicEdition.Spells
 			{
 				b.CastsDone = restoreFrom.CastsDone; b.NextTick = restoreFrom.NextTick; b.NextConditionTick = restoreFrom.NextConditionTick; b.ReadyTick = restoreFrom.ReadyTick; b.JitterSeed = restoreFrom.JitterSeed; b.JitterRng = new Random(b.JitterSeed); b.LastAim = restoreFrom.LastAim; b.HasLastAim = restoreFrom.HasLastAim;
 			}
-			BoardState state = For(boardArg, true); lock (sGate) state.Bindings.Add(b);
+			BoardState state = For(boardArg, true); lock (sGate) state.Add(b);
 			Action<object, SpellTarget, SpellDefinition> added = BindingAdded;
 			if (added != null) { try { added(boardArg, target, def); } catch (Exception ex) { SpellLogger.Warn("BindingAdded observer exception isolated: " + ex.Message); } }
 			return new SpellBindingHandle { BoardObject = boardArg, Id = b.Id, EntryRef = b };
@@ -392,7 +483,7 @@ namespace MagicEdition.Spells
 				Triggers = o.Triggers, IntervalTicks = o.IntervalTicks, InitialDelayTicks = o.InitialDelayTicks, JitterTicks = o.JitterTicks,
 				MaxCasts = o.MaxCasts, CooldownTicks = o.CooldownTicks, ConditionIntervalTicks = o.ConditionIntervalTicks,
 				CustomEventName = o.CustomEventName ?? string.Empty, RemoveOnTrigger = o.RemoveOnTrigger, PersistAcrossSave = o.PersistAcrossSave,
-				PersistId = string.Empty,
+				PersistId = o.PersistId ?? string.Empty,
 				Conditions = o.Conditions != null ? new List<Func<SpellBindingContext, bool>>(o.Conditions) : new List<Func<SpellBindingContext, bool>>(),
 				ConditionIds = o.ConditionIds != null ? new List<string>(o.ConditionIds) : new List<string>(),
 				CasterFactory = o.CasterFactory, AimFactory = o.AimFactory, Selector = o.Selector,
@@ -408,18 +499,18 @@ namespace MagicEdition.Spells
 		public static bool Remove(object board, long id)
 		{
 			if (board == null) return false; BoardState state = For(board, false); if (state == null) return false;
-			lock (sGate) return state.Bindings.RemoveAll(b => b.Id == id) > 0;
+			lock (sGate) return state.RemoveAll(b => b.Id == id) > 0;
 		}
 		public static int Unregister(SpellTarget target)
 		{
 			if (!target.IsValid) return 0; object raw = RawOf(target); int removed = 0;
-			foreach (object board in BoardObjects()) { BoardState s = For(board, false); if (s == null) continue; lock (sGate) removed += s.Bindings.RemoveAll(b => ReferenceEquals(b.RawKey, raw)); }
+			foreach (object board in BoardObjects()) { BoardState s = For(board, false); if (s == null) continue; lock (sGate) removed += s.RemoveAll(b => ReferenceEquals(b.RawKey, raw)); }
 			return removed;
 		}
 		public static int RemoveByOwner(string ownerId)
 		{
 			if (string.IsNullOrEmpty(ownerId)) return 0; int removed = 0;
-			foreach (object board in BoardObjects()) { BoardState s = For(board, false); if (s == null) continue; lock (sGate) removed += s.Bindings.RemoveAll(b => string.Equals(b.OwnerId, ownerId, StringComparison.OrdinalIgnoreCase)); }
+			foreach (object board in BoardObjects()) { BoardState s = For(board, false); if (s == null) continue; lock (sGate) removed += s.RemoveAll(b => string.Equals(b.OwnerId, ownerId, StringComparison.OrdinalIgnoreCase)); }
 			SpellBindingConditionRegistry.RemoveByOwner(ownerId);
 			lock (sGate)
 			{
@@ -431,9 +522,19 @@ namespace MagicEdition.Spells
 		public static int ClearBoard(object board)
 		{
 			if (board == null) return 0;
-			lock (sGate) sPendingRestores.RemoveAll(p => p != null && p.BoardRef != null && ReferenceEquals(p.BoardRef.Target, board));
-			BoardState s = For(board, false); if (s == null) return 0;
-			lock (sGate) { int n = s.Bindings.Count; s.Bindings.Clear(); return n; }
+			lock (sGate)
+			{
+				sPendingRestores.RemoveAll(p => p != null && p.BoardRef != null && ReferenceEquals(p.BoardRef.Target, board));
+				if (!sBoards.TryGetValue(board, out BoardState state)) return 0;
+				foreach (var b in state.Bindings) b.Invalid = true;
+				sBoards.Remove(board);
+				return state.Bindings.Count;
+			}
+		}
+		internal static void RemoveInactiveDefinitions()
+		{
+			lock (sGate)
+				foreach (var entry in sBoards) entry.Value.RemoveAll(b => !b.Def.IsActive);
 		}
 		public static void ClearAll()
 		{
@@ -441,6 +542,77 @@ namespace MagicEdition.Spells
 			lock (sGate) { sFactories.Clear(); sPendingRestores.Clear(); } SpellBindingConditionRegistry.Clear(); sCastsThisTick = 0; sDepth = 0;
 		}
 		private static List<object> BoardObjects() { List<object> list = new List<object>(); lock (sGate) { foreach (KeyValuePair<object, BoardState> kv in sBoards) list.Add(kv.Key); } return list; }
+		// One scratch set per render thread. Rent removes it from the cache for
+		// reentrant draw calls. No entity or definition survives Dispose.
+		[ThreadStatic] private static ZombieSpellSnapshot sFreeSnapshot;
+
+		internal sealed class ZombieSpellSnapshot : IDisposable
+		{
+			internal readonly Dictionary<object, List<SpellDefinition>> Groups = new(ReferenceEqualityComparer.Instance);
+			internal readonly List<SpellDefinition> Held = new(4);
+			internal readonly List<ModZombieView> Zombies = new();
+			internal readonly Action<ModZombieView> AddZombie;
+			internal int Count;
+			private readonly Stack<List<SpellDefinition>> recycled = new();
+
+			internal ZombieSpellSnapshot() { AddZombie = Zombies.Add; }
+
+			internal void Capture(object board)
+			{
+				if (!sBoards.TryGetValue(board, out var state)) return;
+				lock (sGate)
+				{
+					foreach (var entry in state.ByEntity)
+					{
+						List<SpellDefinition> group = null;
+						foreach (Binding b in entry.Value)
+						{
+							if (b.Invalid || b.Bound.Kind != SpellEntityKind.Zombie || !b.Def.IsActive) continue;
+							if (group == null)
+								Groups.Add(entry.Key, group = recycled.Count == 0 ? new List<SpellDefinition>(3) : recycled.Pop());
+							group.Add(b.Def);
+							Count++;
+						}
+					}
+				}
+			}
+
+			public void Dispose()
+			{
+				// 只限制保留的空缓冲大小，绘制本身不限制僵尸或星标数量。
+				bool keep = Groups.Count <= 2048 && Held.Capacity <= 128 && Zombies.Capacity <= 2048;
+				foreach (var group in Groups.Values)
+				{
+					group.Clear();
+					if (keep && group.Capacity <= 64) recycled.Push(group);
+				}
+				Groups.Clear();
+				Held.Clear();
+				Zombies.Clear();
+				Count = 0;
+				if (keep) sFreeSnapshot = this;
+			}
+		}
+
+		internal static ZombieSpellSnapshot RentZombieSpells()
+		{
+			var snapshot = sFreeSnapshot;
+			sFreeSnapshot = null;
+			return snapshot ?? new ZombieSpellSnapshot();
+		}
+
+		internal static void AppendZombieSpells(object board, object zombie, List<SpellDefinition> spells)
+		{
+			if (board == null || zombie == null || !sBoards.TryGetValue(board, out var state)) return;
+			lock (sGate)
+			{
+				if (!state.ByEntity.TryGetValue(zombie, out var bindings)) return;
+				foreach (Binding b in bindings)
+					if (!b.Invalid && b.Bound.Kind == SpellEntityKind.Zombie && b.Def.IsActive)
+						spells.Add(b.Def);
+			}
+		}
+
 		public static SpellBindingInfo[] GetAll(object board)
 		{
 			BoardState s = For(board, false); if (s == null) return new SpellBindingInfo[0];
@@ -471,10 +643,31 @@ namespace MagicEdition.Spells
 		}
 		private static bool TryFire(Binding b, SpellBindingTriggers trigger, SpellTarget eventSource, SpellTarget eventTarget, object eventData, string eventName)
 		{
-			if (b == null || b.Invalid || b.Def == null || !b.Def.IsActive) return false;
+			if (b == null || b.Invalid || b.Busy || b.Def == null || !b.Def.IsActive) return false;
 			int now = SpellSystem.GetCurrentTick(b.BoardObject);
-			if (now < b.ReadyTick) return false;
-			if (sDepth >= MaxDepth || sCastsThisTick >= Math.Max(1, MaxCastsPerTick)) return false;
+			var state = For(b.BoardObject, false);
+			state.UpdateBudget(now);
+			if (now < b.ReadyTick || sDepth >= MaxDepth || state.Full ||
+				(b.Opt.MaxCasts > 0 && b.CastsDone >= b.Opt.MaxCasts)) return false;
+			// 在用户定义的取点、条件、BeforeCast 和 AfterCast 回调期间都保留占用。
+			b.Busy = true;
+			state.Reserved++;
+			sDepth++;
+			bool success = false;
+			try { return success = FireCore(b, trigger, eventSource, eventTarget, eventData, eventName, now); }
+			finally
+			{
+				b.Busy = false;
+				sDepth--;
+				state.Reserved--;
+				if (success) state.Successful++;
+				sCastsThisTick = state.Successful;
+			}
+		}
+
+		private static bool FireCore(Binding b, SpellBindingTriggers trigger, SpellTarget eventSource,
+			SpellTarget eventTarget, object eventData, string eventName, int now)
+		{
 			SpellAimPoint aim = default(SpellAimPoint);
 			SpellBindingContext ctx = new SpellBindingContext { BindingId = b.Id, BoardObject = b.BoardObject, Board = b.Board, Bound = b.Bound, Spell = b.Def, Trigger = trigger, EventSource = eventSource, EventTarget = eventTarget, EventData = eventData, EventName = eventName ?? string.Empty, CurrentTick = now, CastsDone = b.CastsDone };
 			try
@@ -498,7 +691,7 @@ namespace MagicEdition.Spells
 				else if (eventSource.IsValid) caster = new EntityCaster { Target = eventSource };
 				else caster = new NullCaster();
 			}
-			sDepth++;
+			if (b.Invalid || !b.Def.IsActive) return false;
 			bool ok = false;
 			try
 			{
@@ -507,10 +700,8 @@ namespace MagicEdition.Spells
 				ok = SpellSystem.TryCast(b.BoardObject, b.Def, caster, aim, b.Opt.Selector, out cast, initVars);
 			}
 			catch (Exception ex) { SpellLogger.Warn("binding cast exception isolated: " + ex.Message); ok = false; }
-			finally { sDepth--; }
 			if (ok)
 			{
-				sCastsThisTick++;
 				b.CastsDone++; ctx.CastsDone = b.CastsDone; b.ReadyTick = now + Math.Max(0, b.Opt.CooldownTicks);
 				if (b.Opt.MaxCasts > 0 && b.CastsDone >= b.Opt.MaxCasts) b.Invalid = true;
 			}
@@ -523,32 +714,49 @@ namespace MagicEdition.Spells
 		public static void Tick(object board)
 		{
 			BoardState state = For(board, false); if (state == null) return;
-			int now = SpellSystem.GetCurrentTick(board); sCastsThisTick = 0;
-			Binding[] snap; lock (sGate) snap = state.Bindings.ToArray();
-			List<long> remove = new List<long>();
+			int now = SpellSystem.GetCurrentTick(board); state.UpdateBudget(now);
+			using var snap = new BindingBatch(state);
+			int first = 0;
+			if (state.NextDueId != 0)
+				for (int i = 0; i < snap.Length; i++)
+					if (snap[i].Id == state.NextDueId) { first = i; break; }
+			state.NextDueId = 0;
+			object aimedEntity = null;
+			SpellAimPoint liveAim = default;
+			int position = first;
 			for (int i = 0; i < snap.Length; i++)
 			{
-				Binding b = snap[i]; if (b.Invalid) continue;
-				if (b.Bound.Kind == SpellEntityKind.Zombie && ModWaveApi.IsNonGameplayZombie(RawOf(b.Bound)))
+				Binding b = snap[position];
+				if (++position == snap.Length) position = 0;
+				if (b.Invalid || b.Busy) continue;
+				if (b.Bound.Kind == SpellEntityKind.Zombie && ModWaveApi.IsNonGameplayZombie(b.RawKey))
 				{
-					remove.Add(b.Id); continue;
+					b.Invalid = true; continue;
 				}
 				if (!b.Bound.IsValid)
 				{
 					// 死亡事件应已同步派发；这里只清理没有 Death 监听或错过事件的失效绑定。
-					remove.Add(b.Id); continue;
+					b.Invalid = true; continue;
 				}
+				// 死亡动画先于 Death 事件。保留绑定供亡语触发，暂停周期和条件轮询，避免同一帧重复施法。
 				if (b.Bound.Kind == SpellEntityKind.Zombie && (!b.Bound.Zombie.IsAlive || b.Bound.Health <= 0))
-				{
-					// 僵尸已进入死亡动画或血量归零（mDead 尚未置位、Death 事件尚未到达）时，周期/条件轮询一律暂停：
-					// 绑定保留给随后的 Death 亡语事件一次性触发并移除，避免死亡帧同时触发定时与亡语（例如僵尸闹市一次召唤两只精英）。
 					continue;
+				// 连续绑定在同一只僵尸上的法术共享位置。任何施法尝试都可能经回调改变坐标。
+				if (aimedEntity == null || !ReferenceEquals(aimedEntity, b.RawKey))
+				{
+					liveAim = AimFromTarget(b.Board, b.Bound);
+					aimedEntity = b.Bound.Kind == SpellEntityKind.Zombie ? b.RawKey : null;
 				}
-				SpellAimPoint liveAim = AimFromTarget(b.Board, b.Bound);
 				if (liveAim.Valid) { b.LastAim = liveAim; b.HasLastAim = true; }
 				bool intervalDue = (b.Opt.Triggers & SpellBindingTriggers.Interval) != 0 && b.Opt.IntervalTicks > 0 && b.NextTick >= 0 && now >= b.NextTick;
 				bool condDue = (b.Opt.Triggers & SpellBindingTriggers.ConditionPoll) != 0 && b.NextConditionTick >= 0 && now >= b.NextConditionTick;
 				if (!intervalDue && !condDue) continue;
+				if (state.Full)
+				{
+					// 不推进未处理项的到期时间。下次从第一个未得到配额的绑定继续。
+					if (state.NextDueId == 0) state.NextDueId = b.Id;
+					continue;
+				}
 				if (intervalDue)
 				{
 					int jitter = b.Opt.JitterTicks > 0 && b.JitterRng != null ? b.JitterRng.Next(0, b.Opt.JitterTicks + 1) : 0;
@@ -556,36 +764,29 @@ namespace MagicEdition.Spells
 				}
 				if (condDue) b.NextConditionTick = now + Math.Max(1, b.Opt.ConditionIntervalTicks);
 				SpellBindingTriggers trigger = intervalDue ? SpellBindingTriggers.Interval : SpellBindingTriggers.ConditionPoll;
+				aimedEntity = null;
 				TryFire(b, trigger, b.Bound, default(SpellTarget), null, trigger == SpellBindingTriggers.Interval ? "interval" : "condition_poll");
-				if (b.Invalid || (b.Opt.MaxCasts > 0 && b.CastsDone >= b.Opt.MaxCasts)) remove.Add(b.Id);
 			}
-			if (remove.Count > 0) lock (sGate) state.Bindings.RemoveAll(b => remove.Contains(b.Id) || b.Invalid);
+			lock (sGate) state.RemoveAll(b => b.Invalid);
 		}
 
 		// ================= 事件触发（亡语/受伤/子弹命中/自定义） =================
-		private static void NotifyRaw(object board, SpellBindingTriggers trigger, SpellEntityKind? kind, object raw, SpellTarget eventTarget, object payload, string eventName)
+		private static int NotifyRaw(object board, SpellBindingTriggers trigger, SpellEntityKind? kind, object raw, SpellTarget eventTarget, object payload, string eventName, object hitZombie = null)
 		{
-			if (board == null || sDepth >= MaxDepth) return;
-			if (kind.HasValue && kind.Value == SpellEntityKind.Zombie && raw != null && ModWaveApi.IsNonGameplayZombie(raw)) return;
-			BoardState state = For(board, false); if (state == null) return;
-			Binding[] snap; lock (sGate) snap = state.Bindings.ToArray();
-			if (snap.Length == 0) return;
-			SpellTarget eventSource = default(SpellTarget);
-			if (kind.HasValue)
-			{
-				if (kind.Value == SpellEntityKind.Plant) { if (raw != null) { SpellTarget mt = FindRawTarget(board, kind.Value, raw); eventSource = mt; } }
-				else eventSource = FindRawTarget(board, kind.Value, raw);
-			}
-			if (trigger != SpellBindingTriggers.CustomEvent && kind.HasValue && raw != null && !eventSource.IsValid)
-			{
-				// fallback: eventSource invalid but raw matching still works below
-			}
+			if (board == null || sDepth >= MaxDepth) return 0;
+			if (kind == SpellEntityKind.Zombie && raw != null && ModWaveApi.IsNonGameplayZombie(raw)) return 0;
+			BoardState state = For(board, false); if (state == null) return 0;
+			int fired = 0;
+			using var snap = new BindingBatch(state, trigger, raw);
+			if (snap.Length == 0) return 0;
+			if (hitZombie != null) eventTarget = FindRawTarget(board, SpellEntityKind.Zombie, hitZombie);
+			SpellTarget eventSource = kind.HasValue ? FindRawTarget(board, kind.Value, raw) : default;
 			sDepth++;
 			try
 			{
 				for (int i = 0; i < snap.Length; i++)
 				{
-					Binding b = snap[i]; if (b.Invalid || (b.Opt.Triggers & trigger) == 0) continue;
+					Binding b = snap[i]; if (b.Invalid || b.Busy || (b.Opt.Triggers & trigger) == 0) continue;
 					if (trigger == SpellBindingTriggers.CustomEvent)
 					{
 						if (string.IsNullOrEmpty(b.Opt.CustomEventName) || !string.Equals(b.Opt.CustomEventName, eventName, StringComparison.OrdinalIgnoreCase)) continue;
@@ -597,39 +798,24 @@ namespace MagicEdition.Spells
 						if (raw == null) continue;
 					}
 					bool ok = TryFire(b, trigger, eventSource, eventTarget, payload, eventName);
-					if (trigger == SpellBindingTriggers.Death || b.Opt.RemoveOnTrigger || b.Invalid || (b.Opt.MaxCasts > 0 && b.CastsDone >= b.Opt.MaxCasts)) lock (sGate) state.Bindings.Remove(b);
+					if (ok) fired++;
+					if (trigger == SpellBindingTriggers.Death || (ok && b.Opt.RemoveOnTrigger) || b.Invalid)
+					{
+						b.Invalid = true;
+						lock (sGate) state.Remove(b);
+					}
 				}
 			}
 			finally { sDepth--; }
+			return fired;
 		}
 		/// <summary>引擎/第三方显式触发绑定事件；eventName 可自定义，source 用于匹配绑定对象（无效时匹配所有 CustomEvent 绑定同事件名）。</summary>
 		public static int NotifyCustomEvent(object board, string eventName, SpellTarget source = default(SpellTarget), object payload = null, SpellTarget eventTarget = default(SpellTarget))
 		{
+			if (string.IsNullOrEmpty(eventName)) return 0;
 			object raw = source.IsValid ? RawOf(source) : null;
-			if (!source.IsValid) return NotifyRawAllCustom(board, eventName, payload, eventTarget);
-			return NotifyRawCount(board, SpellBindingTriggers.CustomEvent, source.Kind, raw, eventTarget, payload, eventName);
-		}
-		private static int NotifyRawAllCustom(object board, string eventName, object payload, SpellTarget eventTarget)
-		{
-			BoardState state = For(board, false); if (state == null) return 0; int n = 0; Binding[] snap; lock (sGate) snap = state.Bindings.ToArray();
-			sDepth++; try { foreach (Binding b in snap) { if (b.Invalid || (b.Opt.Triggers & SpellBindingTriggers.CustomEvent) == 0 || !string.Equals(b.Opt.CustomEventName, eventName, StringComparison.OrdinalIgnoreCase)) continue; if (TryFire(b, SpellBindingTriggers.CustomEvent, default(SpellTarget), eventTarget, payload, eventName)) n++; if (b.Opt.RemoveOnTrigger || b.Invalid) lock (sGate) state.Bindings.Remove(b); } } finally { sDepth--; }
-			return n;
-		}
-		private static int NotifyRawCount(object board, SpellBindingTriggers trigger, SpellEntityKind kind, object raw, SpellTarget eventTarget, object payload, string eventName)
-		{
-			BoardState state = For(board, false); if (state == null) return 0; Binding[] snap; lock (sGate) snap = state.Bindings.ToArray(); int n = 0;
-			SpellTarget eventSource = FindRawTarget(board, kind, raw);
-			sDepth++; try
-			{
-				foreach (Binding b in snap)
-				{
-					if (b.Invalid || (b.Opt.Triggers & trigger) == 0 || !ReferenceEquals(b.RawKey, raw)) continue;
-					if (TryFire(b, trigger, eventSource, eventTarget, payload, eventName)) n++;
-					if (trigger == SpellBindingTriggers.Death || b.Opt.RemoveOnTrigger || b.Invalid || (b.Opt.MaxCasts > 0 && b.CastsDone >= b.Opt.MaxCasts)) lock (sGate) state.Bindings.Remove(b);
-				}
-			}
-			finally { sDepth--; }
-			return n;
+			if (source.IsValid && raw == null) return 0;
+			return NotifyRaw(board, SpellBindingTriggers.CustomEvent, source.IsValid ? source.Kind : null, raw, eventTarget, payload, eventName);
 		}
 		public static void NotifyPlantDied(object board, object rawPlant) { NotifyRaw(board, SpellBindingTriggers.Death, SpellEntityKind.Plant, rawPlant, default(SpellTarget), null, "plant_died"); }
 		public static void NotifyZombieDied(object board, object rawZombie) { NotifyRaw(board, SpellBindingTriggers.Death, SpellEntityKind.Zombie, rawZombie, default(SpellTarget), null, "zombie_died"); }
@@ -639,8 +825,7 @@ namespace MagicEdition.Spells
 		public static void NotifyPlantDamaged(object board, object rawPlant, object payload = null) { NotifyRaw(board, SpellBindingTriggers.Damaged, SpellEntityKind.Plant, rawPlant, default(SpellTarget), payload, "plant_damaged"); }
 		public static void NotifyProjectileHit(object board, object rawProjectile, object rawTargetZombie = null, object payload = null)
 		{
-			SpellTarget hit = rawTargetZombie != null ? FindRawTarget(board, SpellEntityKind.Zombie, rawTargetZombie) : default(SpellTarget);
-			NotifyRaw(board, SpellBindingTriggers.ProjectileHit, SpellEntityKind.Projectile, rawProjectile, hit, payload, "projectile_hit");
+			NotifyRaw(board, SpellBindingTriggers.ProjectileHit, SpellEntityKind.Projectile, rawProjectile, default, payload, "projectile_hit", rawTargetZombie);
 		}
 		public static void NotifyPlantProducedSun(object board, object rawPlant, object payload = null) { NotifyRaw(board, SpellBindingTriggers.PlantProducedSun, SpellEntityKind.Plant, rawPlant, default(SpellTarget), payload, "plant_produced_sun"); }
 
@@ -662,15 +847,39 @@ namespace MagicEdition.Spells
 				{
 					foreach (Binding b in state.Bindings)
 					{
-						if (b == null || b.Invalid || b.Def == null || b.Opt == null || !b.Opt.CountActiveCasts) continue;
+						if (b == null || b.Def == null || b.Opt == null || !b.Opt.CountActiveCasts) continue;
 						if (!ReferenceEquals(b.Def, spell) && (string.IsNullOrEmpty(spell.Id) || !string.Equals(b.Def.Id, spell.Id, StringComparison.OrdinalIgnoreCase))) continue;
 						if (!ReferenceEquals(b.RawKey, raw)) continue;
-						if (b.Opt.MaxCasts > 0 && b.CastsDone >= b.Opt.MaxCasts) { b.Invalid = true; continue; }
+						if (b.Busy) return false;
+						if (b.Invalid || !b.Def.IsActive) continue;
+						if (now < b.ReadyTick || (b.Opt.MaxCasts > 0 && b.CastsDone >= b.Opt.MaxCasts)) return false;
 						matched.Add(b);
 					}
-					state.Bindings.RemoveAll(b => b.Invalid);
+					state.RemoveAll(b => b.Invalid && !b.Busy);
 				}
 			}
+			if (matched.Count == 0) return SpellSystem.TryCast(board, spell, realCaster, realAim, selector, out _);
+			state.UpdateBudget(now);
+			if (state.Full || sDepth >= MaxDepth) return false;
+			foreach (var b in matched) b.Busy = true;
+			state.Reserved++;
+			sDepth++;
+			bool success = false;
+			try { return success = CastActiveCore(board, spell, realCaster, realAim, selector, now, matched); }
+			finally
+			{
+				sDepth--;
+				state.Reserved--;
+				if (success) state.Successful++;
+				sCastsThisTick = state.Successful;
+				foreach (var b in matched) b.Busy = false;
+				lock (sGate) state.RemoveAll(b => b.Invalid && !b.Busy);
+			}
+		}
+
+		private static bool CastActiveCore(object board, SpellDefinition spell, SpellCaster realCaster, SpellAimPoint realAim,
+			SpellTargetSelector selector, int now, List<Binding> matched)
+		{
 			List<KeyValuePair<Binding, SpellBindingContext>> contexts = new List<KeyValuePair<Binding, SpellBindingContext>>();
 			foreach (Binding b in matched)
 			{
@@ -681,7 +890,7 @@ namespace MagicEdition.Spells
 				};
 				try { if (b.Opt.BeforeCast != null) b.Opt.BeforeCast(ctx); }
 				catch (Exception ex) { SpellLogger.Warn("binding CastActive BeforeCast exception isolated: " + ex.Message); }
-				if (ctx.Cancelled) return false;
+				if (ctx.Cancelled || b.Invalid || !b.Def.IsActive) return false;
 				contexts.Add(new KeyValuePair<Binding, SpellBindingContext>(b, ctx));
 			}
 			SpellCast cast;
@@ -696,7 +905,6 @@ namespace MagicEdition.Spells
 					if (b.Opt.MaxCasts > 0 && b.CastsDone >= b.Opt.MaxCasts)
 					{
 						b.Invalid = true;
-						if (state != null) lock (sGate) state.Bindings.Remove(b);
 					}
 				}
 				if (b.Opt.AfterCast != null) { try { b.Opt.AfterCast(ctx, ok); } catch (Exception ex) { SpellLogger.Warn("binding CastActive AfterCast exception isolated: " + ex.Message); } }
@@ -742,7 +950,7 @@ namespace MagicEdition.Spells
 				{
 					PersistId = b.Opt.PersistId, SpellId = b.Def.Id, OwnerId = b.OwnerId, Triggers = (int)b.Opt.Triggers, IntervalTicks = b.Opt.IntervalTicks, InitialDelayTicks = b.Opt.InitialDelayTicks,
 					JitterTicks = b.Opt.JitterTicks, MaxCasts = b.Opt.MaxCasts, CooldownTicks = b.Opt.CooldownTicks, ConditionIntervalTicks = b.Opt.ConditionIntervalTicks,
-					RemoveOnTrigger = b.Opt.RemoveOnTrigger, PersistAcrossSave = b.Opt.PersistAcrossSave, ConditionIds = new List<string>(b.Opt.ConditionIds), CustomEventName = b.Opt.CustomEventName,
+					RemoveOnTrigger = b.Opt.RemoveOnTrigger, PersistAcrossSave = b.Opt.PersistAcrossSave, CountActiveCasts = b.Opt.CountActiveCasts, ConditionIds = new List<string>(b.Opt.ConditionIds), CustomEventName = b.Opt.CustomEventName,
 					CastsDone = b.CastsDone, NextTickIn = b.NextTick >= 0 ? Math.Max(0, b.NextTick - now) : -1, NextConditionIn = b.NextConditionTick >= 0 ? Math.Max(0, b.NextConditionTick - now) : -1,
 					ReadyIn = b.ReadyTick > now ? b.ReadyTick - now : 0, JitterSeed = b.JitterSeed, EntityKind = (int)b.Bound.Kind
 				};
@@ -824,6 +1032,7 @@ namespace MagicEdition.Spells
 			opt.CustomEventName = s.CustomEventName ?? string.Empty;
 			opt.PersistAcrossSave = s.PersistAcrossSave;
 			opt.PersistId = s.PersistId;
+			opt.CountActiveCasts = s.CountActiveCasts;
 			if (opt.ConditionIds == null) opt.ConditionIds = new List<string>();
 			if (s.ConditionIds != null) foreach (string id in s.ConditionIds) if (!string.IsNullOrEmpty(id) && !opt.ConditionIds.Contains(id)) opt.ConditionIds.Add(id);
 		}

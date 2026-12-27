@@ -63,21 +63,6 @@ namespace MagicEdition.Spells
 	/// <summary>自动施法注册表：逐 tick 倒计时，条件满足时走完整 SpellSystem.Cast 管线；同 tick 全局节流。</summary>
 	public static class SpellAutoCastApi
 	{
-		private sealed class Registration
-		{
-			public long Id;
-			public string OwnerId;
-			public object BoardObject;
-			public SpellTarget Entity;
-			public SpellDefinition Definition;
-			public int IntervalTicks;
-			public AutoCastOptions Options;
-			public int NextTick;
-			public int CastsDone;
-			public Random JitterRng;
-			public int JitterSeed;
-			public string EntityKey;
-		}
 		private sealed class Handle : IDisposable
 		{
 			internal long Id; internal object BoardObject; internal SpellAutoCastApiImpl Impl;
@@ -239,6 +224,12 @@ namespace MagicEdition.Spells
 			return impl != null ? impl.SnapshotInfo() : new AutoCastInfo[0];
 		}
 
+		internal static bool HasRegistration(object board, SpellTarget entity, SpellDefinition definition)
+		{
+			SpellAutoCastApiImpl impl = For(board, false);
+			return impl != null && impl.HasRegistration(SpellBindings.RawOf(entity), definition);
+		}
+
 		public static AutoCastSnapshot[] ExportSnapshots(object theBoard)
 		{
 			SpellAutoCastApiImpl impl = For(theBoard ?? ModDebugApi.CurrentBoard, false);
@@ -270,6 +261,7 @@ namespace MagicEdition.Spells
 
 	internal sealed class AutoCastEntry
 	{
+		public bool Exhausted => Options.MaxCasts > 0 && CastsDone >= Options.MaxCasts;
 		public long Id;
 		public string OwnerId;
 		public SpellTarget Entity;
@@ -293,6 +285,27 @@ namespace MagicEdition.Spells
 		private readonly List<AutoCastEntry> mEntries = new List<AutoCastEntry>();
 		private readonly object mGate = new object();
 		public SpellAutoCastApiImpl(object board) { this.mBoard = board; }
+
+		// 已耗尽的声明式条目仍占用该实体的注册位，直到实体失效、清理或卸载。
+		public bool HasRegistration(object raw, SpellDefinition definition)
+		{
+			if (raw == null) return false;
+			lock (this.mGate)
+				foreach (AutoCastEntry e in this.mEntries)
+					if (ReferenceEquals(raw, SpellBindings.RawOf(e.Entity)) &&
+						string.Equals(e.Definition.Id, definition.Id, StringComparison.OrdinalIgnoreCase))
+					{
+						// 同 ID 热更新沿用原有次数和下次施法时间。
+						if (!ReferenceEquals(e.Definition, definition))
+						{
+							e.Definition = definition;
+							e.IntervalTicks = Math.Max(1, definition.AutoCastIntervalTicks);
+							e.Options = SpellAutoCastApi.BuildDefinitionOptions(definition, e.Options.PersistId, this.mBoard);
+						}
+						return true;
+					}
+			return false;
+		}
 
 		public AutoCastEntry Create(long id, object board, SpellTarget entity, SpellDefinition def, int interval, AutoCastOptions opt, int nextTick)
 		{
@@ -332,7 +345,7 @@ namespace MagicEdition.Spells
 					bool dead = !e.Entity.IsValid;
 					if (dead || e.Definition == null || !e.Definition.IsActive) { this.mEntries.RemoveAt(i); continue; }
 				}
-				foreach (AutoCastEntry e in this.mEntries) if (now >= e.NextTick) due.Add(e);
+				foreach (AutoCastEntry e in this.mEntries) if (!e.Exhausted && now >= e.NextTick) due.Add(e);
 				due.Sort((a, b) => a.NextTick != b.NextTick ? a.NextTick.CompareTo(b.NextTick) : a.Id.CompareTo(b.Id));
 			}
 			int cap = Math.Max(1, SpellAutoCastApi.MaxCastsPerTick);
@@ -342,7 +355,7 @@ namespace MagicEdition.Spells
 				AutoCastEntry e = due[i];
 				if (processed >= cap)
 				{
-					lock (this.mGate) { if (this.mEntries.Contains(e)) e.NextTick = now + 1; }
+					// 保留原到期时间，下一帧优先处理等待最久的条目。
 					SpellAutoCastApi.ThrottledCount++;
 					continue;
 				}
@@ -370,7 +383,7 @@ namespace MagicEdition.Spells
 					lock (this.mGate) { e.CastsDone++; if (e.Options.MaxCasts > 0 && e.CastsDone >= e.Options.MaxCasts) remove = true; }
 					if (remove)
 					{
-						lock (this.mGate) this.mEntries.Remove(e);
+						if (!e.Definition.HasDeclarativeAutoCast) lock (this.mGate) this.mEntries.Remove(e);
 						if (e.Options.OnExhausted != null) { try { e.Options.OnExhausted(e.Entity); } catch (Exception ex) { SpellLogger.Warn("AutoCast OnExhausted exception: " + ex.Message); } }
 					}
 				}
@@ -379,7 +392,7 @@ namespace MagicEdition.Spells
 
 		public AutoCastInfo[] SnapshotInfo()
 		{
-			lock (this.mGate) return this.mEntries.Select(e => new AutoCastInfo { Id = e.Id, OwnerId = e.OwnerId, Entity = e.Entity, Definition = e.Definition, IntervalTicks = e.IntervalTicks, NextTick = e.NextTick, CastsDone = e.CastsDone, MaxCasts = e.Options.MaxCasts, PersistId = e.Options.PersistId ?? string.Empty }).ToArray();
+			lock (this.mGate) return this.mEntries.Where(e => !e.Exhausted).Select(e => new AutoCastInfo { Id = e.Id, OwnerId = e.OwnerId, Entity = e.Entity, Definition = e.Definition, IntervalTicks = e.IntervalTicks, NextTick = e.NextTick, CastsDone = e.CastsDone, MaxCasts = e.Options.MaxCasts, PersistId = e.Options.PersistId ?? string.Empty }).ToArray();
 		}
 
 		public AutoCastSnapshot[] Export()
@@ -389,11 +402,16 @@ namespace MagicEdition.Spells
 				List<AutoCastSnapshot> list = new List<AutoCastSnapshot>();
 				foreach (AutoCastEntry e in this.mEntries)
 				{
-					if (string.IsNullOrEmpty(e.Options.PersistId)) continue;
+					if (string.IsNullOrEmpty(e.Options.PersistId) || !e.Entity.IsValid) continue;
 					AutoCastSnapshot s = new AutoCastSnapshot();
 					s.PersistId = e.Options.PersistId; s.SpellId = e.Definition.Id; s.OwnerId = e.OwnerId;
 					s.EntityKind = (int)e.Entity.Kind;
-					s.EntitySaveId = e.Entity.Kind == SpellEntityKind.Plant ? ModSaveApi.GetEntitySaveId(e.Entity.Plant.Plant) : (e.Entity.Kind == SpellEntityKind.Zombie ? ModSaveApi.GetEntitySaveId(e.Entity.Zombie.Zombie) : -1);
+					s.EntitySaveId = ModSaveApi.GetEntitySaveId(SpellBindings.RawOf(e.Entity));
+					if (e.Entity.Kind == SpellEntityKind.Coin && e.Entity.Coin != null)
+					{
+						s.EntityDefinitionId = e.Entity.Coin.DefinitionId;
+						s.EntityGridX = e.Entity.Col; s.EntityGridY = e.Entity.Row;
+					}
 					if (e.Entity.Kind == SpellEntityKind.GridItem && e.Entity.GridItem != null) { s.EntityDefinitionId = e.Entity.GridItem.DefinitionId; s.EntityGridX = e.Entity.GridItem.GridX; s.EntityGridY = e.Entity.GridItem.GridY; }
 					s.IntervalTicks = e.IntervalTicks; s.InitialDelayTicks = e.Options.InitialDelayTicks; s.MaxCasts = e.Options.MaxCasts;
 					s.JitterTicks = e.Options.JitterTicks; s.NextTick = Math.Max(0, e.NextTick - SpellSystem.GetCurrentTick(this.mBoard)); s.CastsDone = e.CastsDone; s.JitterSeed = e.JitterSeed; s.CancelOnCasterDeath = e.Options.CancelOnCasterDeath;
