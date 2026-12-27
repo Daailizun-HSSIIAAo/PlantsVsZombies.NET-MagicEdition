@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
 using System.Runtime.CompilerServices;
 using Lawn.Modding;
 using MagicEdition.Spells;
@@ -16,6 +17,11 @@ namespace MagicEdition.Gameplay
 		private static bool sBound;
 		private static int sLastFrame;
 		private static object sObservedBoard;
+		// 暂停期间冻结法术/绑定/资源等实战时钟：记录暂停的原始帧数，恢复后从逻辑 tick 中扣除，避免恢复瞬间按绝对 FrameCount 跳时使冷却/定时器瞬间走完。
+		private static object sPauseClockBoard;
+		private static bool sWasPaused;
+		private static int sPausedRawFrames;
+		private static int sPausedOffsetTicks;
 		private static readonly ConditionalWeakTable<object, object> sWinRewarded = new ConditionalWeakTable<object, object>();
 		private static readonly ConditionalWeakTable<object, object> sLoadRestored = new ConditionalWeakTable<object, object>();
 		public static int LastSnapshotBytes;
@@ -122,30 +128,56 @@ namespace MagicEdition.Gameplay
 				if (sObservedBoard != null)
 				{
 					sObservedBoard = null;
+					sPauseClockBoard = null; sWasPaused = false; sPausedRawFrames = 0; sPausedOffsetTicks = 0;
 					try { MagicUI.HandleLevelBoundary(); }
 					catch (Exception ex) { SpellLogger.Warn("board-exit cleanup exception isolated: " + ex.Message); }
 				}
 				return;
 			}
 			sObservedBoard = board;
+			if (!ReferenceEquals(sPauseClockBoard, board)) { sPauseClockBoard = board; sWasPaused = false; sPausedRawFrames = 0; sPausedOffsetTicks = 0; }
+			if (IsBoardPaused(board))
+			{
+				// 暂停：法术冷却、定时/条件施法、资源与合成都冻结；仍刷新界面叠层但不推进任何实战时间。
+				sWasPaused = true;
+				sPausedRawFrames++;
+				sLastFrame = Math.Max(0, e.FrameCount - sPausedOffsetTicks - sPausedRawFrames);
+				try { MagicUI.UpdateGameChrome(); } catch (Exception ex) { SpellLogger.Warn("OnUpdateFrame paused chrome exception isolated: " + ex); }
+				return;
+			}
+			if (sWasPaused) { sPausedOffsetTicks += sPausedRawFrames; sPausedRawFrames = 0; sWasPaused = false; }
+			int gameplayTick = Math.Max(0, e.FrameCount - sPausedOffsetTicks);
+			sLastFrame = gameplayTick;
 			try
 			{
 				// 每个子系统独立隔离异常：任一子系统（资源/自动施法/法术 tick/绑定轮询/合成/抽法术）出错不得阻断后续子系统（尤其是条件轮询点火、定时召唤与绑定合成）。
-				try { ResourceRegistry.Tick(board, e.FrameCount); } catch (Exception ex) { SpellLogger.Warn("OnUpdateFrame ResourceRegistry.Tick exception isolated: " + ex); }
+				try { ResourceRegistry.Tick(board, gameplayTick); } catch (Exception ex) { SpellLogger.Warn("OnUpdateFrame ResourceRegistry.Tick exception isolated: " + ex); }
 				try { SyncDeclarativeAutoCasts(board); } catch (Exception ex) { SpellLogger.Warn("OnUpdateFrame SyncDeclarativeAutoCasts exception isolated: " + ex); }
-				try { SpellSystem.Tick(board, e.FrameCount); } catch (Exception ex) { SpellLogger.Warn("OnUpdateFrame SpellSystem.Tick exception isolated: " + ex); }
+				try { SpellSystem.Tick(board, gameplayTick); } catch (Exception ex) { SpellLogger.Warn("OnUpdateFrame SpellSystem.Tick exception isolated: " + ex); }
 				try { SpellBindings.Tick(board); } catch (Exception ex) { SpellLogger.Warn("OnUpdateFrame SpellBindings.Tick exception isolated: " + ex); }
 				try { SpellFusion.Tick(board); } catch (Exception ex) { SpellLogger.Warn("OnUpdateFrame SpellFusion.Tick exception isolated: " + ex); }
 				try { ZombieSpellRollModule.Tick(board); } catch (Exception ex) { SpellLogger.Warn("OnUpdateFrame ZombieSpellRollModule.Tick exception isolated: " + ex); }
 				try { SpellSystem.FlushDeferred(board); } catch (Exception ex) { SpellLogger.Warn("OnUpdateFrame SpellSystem.FlushDeferred exception isolated: " + ex); }
 				MagicUI.UpdateGameChrome();
-				if (e.FrameCount > 0 && e.FrameCount % 120 == 0)
+				if (gameplayTick > 0 && gameplayTick % 120 == 0)
 				{
 					MagicProfileStore.SyncPersistentResources(board);
 					MagicProfileStore.Save();
 				}
 			}
 			catch (Exception ex) { SpellLogger.Warn("OnUpdateFrame exception isolated: " + ex.Message); }
+		}
+
+		/// <summary>棋盘是否处于原生暂停（Board.mPaused）。无头模拟棋盘无该字段/为false时按未暂停处理。</summary>
+		private static bool IsBoardPaused(object board)
+		{
+			if (board == null) return false;
+			try
+			{
+				FieldInfo f = board.GetType().GetField("mPaused", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+				return f != null && f.GetValue(board) is bool && (bool)f.GetValue(board);
+			}
+			catch { return false; }
 		}
 
 		private static void OnLevelStarted(object sender, ModBoardEventArgs e)
