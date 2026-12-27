@@ -339,7 +339,7 @@ namespace MagicEdition.Gameplay
 		/// <summary>僵尸死亡结算入口：读取该僵尸当前持有的法术并给该棋盘（关卡）发放对应派系能量。</summary>
 		public static Dictionary<string, float> NotifyZombieDied(object board, object zombie)
 		{
-			if (board == null || zombie == null) return new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
+			if (board == null || zombie == null || ModWaveApi.IsNonGameplayZombie(zombie)) return new Dictionary<string, float>(StringComparer.OrdinalIgnoreCase);
 			lock (sGate) sActiveBoard = board;
 			List<SpellDefinition> held = ZombieSpellRollModule.GetHeldSpells(board, zombie);
 			return GrantKillRewards(board, held);

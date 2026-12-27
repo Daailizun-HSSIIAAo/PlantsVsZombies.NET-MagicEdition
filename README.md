@@ -20,6 +20,8 @@ PlantsVsZombies.NET 的数据驱动法术系统 MOD。仓库分为两部分：
 
 前置：已有一份可运行的 PlantsVsZombies.NET 宿主（例如 `D:\PlantsVsZombies.NET`），
 并已构建出 `DotNETPvZ_DX_PC\bin\Release\netcoreapp3.1\LAWN.exe` / `LAWN.dll`。
+宿主 DX / GL 构建会自动运行 `tools\ModHooksGen` 注入动态 Hook 桥并生成
+`artifacts\mod_hooks_catalog.json`（`--mod-verify` 会执行注入后的动态桥自检）。
 
 ```powershell
 # 在本仓库根目录执行：从宿主复制 LAWN.dll 到 refs/，构建并部署到 DX / GL 的
@@ -30,8 +32,8 @@ PlantsVsZombies.NET 的数据驱动法术系统 MOD。仓库分为两部分：
 
 - `refs/LAWN.dll` 为本机编译引用，已加入 `.gitignore`，不会提交；换机器后重新执行
   `install.ps1` 会自动准备。
-- NuGet 依赖 `Newtonsoft.Json 13.0.1` 与 `Lib.Harmony 2.4.3`，均以
-  `ExcludeAssets="runtime"` 引用，运行时使用宿主自带版本。
+- NuGet 依赖 `Newtonsoft.Json 13.0.1` 与 `Lib.Harmony 2.4.3`（兼容保留），均以
+  `ExcludeAssets="runtime"` 引用，运行时使用宿主自带版本；当前存档/档案生命周期通过宿主事件接入，不再依赖 Harmony 补丁。
 - 可选外观：把 `choose_button_bg.png`（建议 160×52 RGBA）放到
   `<运行目录>/Mods/魔法版/art/images/`，即可替换选卡界面「法术选择」入口按钮的背景；
   未提供时使用紫色金边占位按钮。重启游戏或热重载后生效。
@@ -46,7 +48,7 @@ cd 'D:\PlantsVsZombies.NET\DotNETPvZ_DX_PC\bin\Release\netcoreapp3.1'
 .\LAWN.exe --magic-selftest   # 魔法版专项自检
 ```
 
-当前结果：`--mod-verify` PASS，`--magic-selftest` **232 passed, 0 failed**（自检通过
+当前结果：`--mod-verify` PASS，`--magic-selftest` **293 passed, 0 failed**（自检通过
 `MagicLib/Tests/Fixtures/` 中嵌入的历史示例法术夹具运行，不向实际游戏注册任何示例法术）。
 报告输出至 `mod_verify_report.txt` 与 `Mods\魔法版\magic_selftest_report.txt`。
 内容加载有错误时会在启动时自动弹出诊断面板，也可用 **F8** 手动开关。
@@ -102,7 +104,7 @@ cd 'D:\PlantsVsZombies.NET\DotNETPvZ_DX_PC\bin\Release\netcoreapp3.1'
 `KillZombies` / `ClearLevel` / `Wins` / `CastCount` / `All` / `Any` / 自定义谓词）。
 
 非玩家可用的法术（植物/僵尸/特殊专属）不配置解锁条件，在游戏内遇到并使用后记录于
-Profile 的 `EncounteredSpells`。浏览页据此只渲染「至少遇到过一个该派系法术」的派系。
+当前原版玩家档案对应魔法 Profile 的 `EncounteredSpells`（按原版档案 Id 分文件保存，切换档案互不共用）。浏览页据此只渲染「至少遇到过一个该派系法术」的派系。
 
 ### 2.3 基础资源、状态与反应
 
@@ -123,7 +125,7 @@ Profile 的 `EncounteredSpells`。浏览页据此只渲染「至少遇到过一�
 ├─ spells.json                 改版核心数据入口（当前 spells: []）
 ├─ loc.json                    派系/界面/基础资源状态反应文案（loc key）
 ├─ art/images/                 可选自绘贴图（选卡入口按钮背景等）
-├─ MagicMod.cs                 入口、卸载清理、Board.SaveToFile 保存前快照补丁
+├─ MagicMod.cs                 入口、卸载清理、MOD 事件接线（Board 存档/读档、Profile 生命周期）
 ├─ Gameplay/                   【改版核心】具体内容
 │  └─ MagicPresentation.cs     15 个派系定义、卡槽按钮与默认法术图绘制
 ├─ Backup/ExampleSpells/       历史 18 个示例法术与相关源码备份（不参与编译）
@@ -285,8 +287,8 @@ Profile 的 `EncounteredSpells`。浏览页据此只渲染「至少遇到过一�
 | 自定义 `ModCoin` | 是（引擎 v4 + 实体 KV） | 定义 Id、坐标、速度、宽高/层序、计时字段、UseDefaultMotion；已收集/死亡不写入 |
 | 自定义格位属性 `ModGridAttribute` | 是（引擎 v4） | 仅活跃定义的命名空间 Id 与有值的单格/非默认行值 |
 | 生效自定义地图 | 是（引擎 v4） | 保存生效地图 Id，读档只重挂接规则元数据 |
-| 法术运行态 | 是（Board KV `magic.runtime.v1`） | 冷却、充能池、活跃/吟唱/休眠 Cast、落点/目标/施法者、原语变量、延迟/周期到期、资源、自动施法代理、对象绑定、Zap 蓄能池；保存前由 Harmony 前缀同步 |
-| 进度 / 战斗配置 / 解锁统计 | 是（Profile 级 `Documents/userdata/magic_edition_profile.json`） | `BattleLoadout`（最多 6 个）、`HighestClearedLevel`、`ZombiesKilled`、`Wins`、`TotalCasts`、`PersistentResources`、`EncounteredSpells`；原子写、坏档降级、未知 Id 清理 |
+| 法术运行态 | 是（Board KV `magic.runtime.v1`） | 冷却、充能池、活跃/吟唱/休眠 Cast、落点/目标/施法者、原语变量、延迟/周期到期、资源、自动施法代理、对象绑定、Zap 蓄能池；保存前由宿主 `ModSaveEvents.BoardSaving` 事件同步 |
+| 进度 / 战斗配置 / 解锁统计 | 是（按原版玩家档案 Id 分存 `Documents/userdata/magic_edition_profile_<playerId>.json`） | 每个原版档案独立保存 `BattleLoadout`（最多 6 个）、`HighestClearedLevel`、`ZombiesKilled`、`Wins`、`TotalCasts`、`PersistentResources`、`EncounteredSpells`；切换原版玩家档案自动切换读写文件；原版删除档案时同步删除对应魔法进度文件；旧全局 `magic_edition_profile.json` 仅迁移给首个实际载入的档案并留 `.migrated` 备份；原子写、坏档降级、未知 Id 清理 |
 | 派系法术能量 | **仅关卡内**（棋盘 Board KV `magic.faction_energy.v1`，随关卡存档 MOD 段写入/读回；不进 Profile 档案） | 各非综合派系 `float` 能量；新开/重开关卡清零，`LevelLoaded` 自动从本关存档恢复；`comprehensive` 本身不建池 |
 | 僵尸法术星星渲染开关 | 是（`Mods/<ownerId>/mod_config.ini`） | `ModConfigRegistry` Toggle 项 `zombie_spell_stars_render`，默认开 |
 | 原版格位物品/金币/作物/棋盘 | 原版负责 | v4 仅追加，不重复写 |
@@ -304,7 +306,7 @@ Profile 的 `EncounteredSpells`。浏览页据此只渲染「至少遇到过一�
 3. `ModLevelEventApi.LevelLoaded` 触发 `MagicGameplay.OnLevelLoaded`，读取 `magic.runtime.v1`
    并重建 Cast、冷却、充能、资源、自动施法与对象绑定（按实体 SaveId 或自定义物品定义+坐标重定位）；
    诅咒恢复时重订阅事件，不重复扣费。
-4. `Board.SaveToFile` Harmony 前缀在 v3/v4 段写入前同步魔法运行态；异常只记录日志，不阻塞原版保存。
+4. 宿主 `ModSaveEvents.BoardSaving` 事件在 v3/v4 段写入前同步魔法运行态（`MagicGameplay.OnBoardSaving`）；异常只记录日志，不阻塞原版保存。读档完成由 `BoardLoaded` / `LevelLoaded` 通知；玩家档案删除与当前档案切换分别由 `ModProfileEvents.ProfileDeleting` / `ActiveProfileChanged` 驱动。
 
 ---
 
@@ -395,7 +397,7 @@ SpellBindings.CastActive(board, plantTarget, activeSpell, aim);
 触发源：`Interval / ConditionPoll / Death / Spawn / Damaged / ProjectileHit /
 PlantProducedSun / CustomEvent`；每 tick 全局预算 `MaxCastsPerTick=16`、嵌套深度上限 8，
 触发前快照、异常隔离。带 `PersistId` 的绑定进入 `magic.runtime.v1` 的 `bindings` 段，
-第三方可用 `SpellBindings.RegisterPersistFactory` 重建委托。主动法术不能注册被动触发。
+第三方可用 `SpellBindings.RegisterPersistFactory` 重建委托。**库侧读档安全策略**：快照记录 `RequiresFactory`（原绑定含运行时条件谓词/自定义 CasterFactory/AimFactory/Selector/BeforeCast/AfterCast 时为 true；旧存档缺字段按 true；仅纯标量 Interval 等为 false）。`RestoreSnapshots` 遇到 `RequiresFactory=true` 但工厂尚未注册（或工厂抛异常/返回 null）时**绝不重建丢失委托的无条件绑定**，而是放入延迟队列（`PendingRestoreCount`），在 `RegisterPersistFactory` 后自动补建；工厂选项与快照标量参数由 `ApplySnapshotRuntimeOptions` 合并（快照的 Triggers/IntervalTicks/MaxCasts/ConditionIntervalTicks 等权威）。无自定义委托的纯标量绑定仍可无工厂安全自动重建。`ClearBoard` / `RemoveByOwner` / `UnregisterPersistFactory` / `Shutdown` 会清理相应延迟项。主动法术不能注册被动触发。
 `CastActive` 对同一实体上同法术且 `CountActiveCasts = true`（默认）的有效绑定会先执行 `BeforeCast`（可 `ctx.Cancel` 取消），施法成功后累加该绑定的 `CastsDone`、触发 `AfterCast` 并受 `MaxCasts` 限制（到顶后移除绑定）；`CountActiveCasts = false` 或无匹配绑定时直接施法、不计数也不触发绑定回调。
 绑定触发（`TryFire` 与 `CastActive` 命中绑定）会自动把本次前的成功次数 `bindingCasts`（int）写入 `cast.Variables`：伤害等效果图公式可直接写 `10 + bindingCasts * 2` 或 `var('bindingCasts')`，`DurationFormula` 同样可读取该变量与 `cast.Variables` 中的数值/布尔项。回调中 `BeforeCast` 的 `ctx.CastsDone` 为本次前次数，`AfterCast` 已回写为本次后的新次数；效果内部通过 `SpellBindings.GetAll(board)` 读到的也是本次前的已成功次数（第 1 次为 0、第 2 次为 1），均可直接用于“越用越强”。
 
@@ -427,7 +429,7 @@ IsAvailable / IsUnlockedFor / ClearAll`；规则只在运行时存在，不写�
 
 ### 6.5 法术强度 `Power` 与法术合成（`SpellFusion`）
 
-- `SpellDefinition.Power`（JSON `"power"`，浮点，默认 `1.0`）：法术强度，用于僵尸/精英抽法术点数预算（`ceil(基础点数 × Power × 当次倍率)`）、击杀能量结算（能量 += `Power`）与僵尸星星颜色分档。
+- `SpellDefinition.Power`（JSON `"power"`，浮点，默认 `1.0`）：法术强度，用于击杀能量结算（能量 += `Power`）与僵尸星星颜色分档；**不再参与抽法术点数消耗**（点数消耗改为直接乘抽取序号倍率，见 6.6）。
 - **合成产物法强自动推断**：如果合成产物**没有显式设定法强**（代码未给 `Power` 赋值，且 JSON 中未写 `"power"` 字段，`HasExplicitPower == false`），其 `Power` 自动按配方推断：
   - 公式：`产物 Power = 各原料有效 Power 的乘积 × 原料数量对应的倍率`；倍率直接复用抽取序号倍率规则（`ZombieSpellRollModule.GetCostMultiplier(null, 原料数 - 1)`），即 **2 个原料 ×1.5、3 个原料 ×2.25、4 个原料 ×3.375**……（默认步进 1.5 累乘）。
   - 若某原料本身也是未显式设定法强的合成产物，先递归推断该原料的法强（带环状配方保护），再参与乘积。
@@ -465,9 +467,10 @@ SpellFusion.RegisterRecipe("my_mod:ord_recipe", new[] { "my_mod:a", "my_mod:b", 
 - **自动挂载**：模块 `Initialize()` / 关卡开始 / `Tick` 时幂等反射查找 `EliteWaves.EliteWavesPostSpawnHooks` 并 `Register`，卸载时自动 `Dispose` 注销。
 - **法术表与双权重**：`rule.Spells` 为 `List<ZombieSpellPoolEntry> { SpellId, Weight }`；法术表权重 `Weight`（默认 1）与法术定义自带默认权重 `SpellDefinition.Weight`（JSON `"weight"`，默认 1）**同时存在**：条目有效权重 = `SpellDefinition.Weight × ZombieSpellPoolEntry.Weight`（两者默认都为 1，因此互不干扰、完全向后兼容；条目默认权重未指定即为 1 时自然等于法术默认权重）。任一项为 `0`（或负数/NaN）则该条目有效权重为 0，不参与当次权重随机。同 Id 多条法术表条目先合并条目权重；同一只僵尸**不允许重复抽中同一个法术**。可用 `ZombieSpellRollModule.GetEffectiveWeight(entry)` 查询某条目的有效权重。
 - **链式概率数组**：`rule.Probabilities` 默认 `{1, 0.5, 0.2, 0.1, 0.1}`，每一项可单独调整（如改成 `0.5, 0.25`）。**必须上一次抽中才抽下一次**：第 i 次判定未中（或 `p <= 0`）立即停止后续全部抽取，因此 `p1` 调成 `0.5` 且第 1 次未中时该怪就是 **0 个法术**。`MaxDraws` 默认最多 5 个（且不超过概率数组长度）。
-- **第 N 个法术精英点数倍率（系统 1 专用，默认累乘）**：第 1 个抽中时费用倍率为 `1`，第 2 个默认乘 `1.5`，第 3 个在已乘基础上再乘 `1.5`（即基础费用的 `2.25` 倍），第 4、5 个默认依次为 `3.375`、`5.0625`。`rule.CostStepMultiplier`（默认 `1.5`）可调整这个累乘步进；`rule.CostMultipliers`（`float[]`）可按抽取序号**逐项覆盖**最终倍率（索引 0 对应第 1 个，`0` 表示该次免费），数组未覆盖到的序号回退为 `CostStepMultiplier^i` 的累乘值。倍率同时作用于候选预算筛选与命中后的真扣点数（`ceil(basePoints × Power × 当次倍率)`）；`CostStepMultiplier` / `CostMultipliers` 均支持三档逐字段合并。系统 2 不考虑精英点数，倍率对其无效。可用 `ZombieSpellRollModule.GetCostMultiplier(rule, drawIndex)` 查询某次抽取的倍率。
+- **第 N 个法术的抽取序号倍率（系统 1 专用，默认累乘）**：第 1 个抽中时倍率为 `1`，第 2 个默认 `1.5`，第 3 个 `2.25`，第 4、5 个默认依次为 `3.375`、`5.0625`。`rule.CostStepMultiplier`（默认 `1.5`）可调整累乘步进；`rule.CostMultipliers`（`float[]`）可按抽取序号**逐项覆盖**倍率（索引 0 对应第 1 个，`0` 表示不放大），未覆盖项回退 `CostStepMultiplier^i`。`CostStepMultiplier` / `CostMultipliers` 均支持三档逐字段合并；可用 `ZombieSpellRollModule.GetCostMultiplier(rule, drawIndex)` 查询。
+- **系统 1 计费（不再额外扣一笔法术费）**：按最终持有的法术总数取**一个总倍率**直接乘到怪物**原消耗**上，`最终消耗 = ceil(原消耗 × 总倍率)`：1 个法术 ×1、2 个法术**总共 ×1.5**、3 个法术**总共 ×2.25**、4 个 ×3.375、5 个 ×5.0625（不是把逐个倍率相加）。例如精英1 原消耗 1 点：带 1 个法术最终消耗 `ceil(1×1)=1` 点；带 2 个法术最终消耗 `ceil(1×1.5)=2` 点（不是 3 也不是 4）。`elite_waves` 转化时已扣过原消耗，钩子只返回 `最终消耗 - 原消耗` 的差额让宿主把预算修正为最终消耗。抽取时以「原消耗 + 本波剩余预算」为最终消耗上限，超过则停止追加抽取；因此倍率 ×1 的首抽（必带法术）不会增加原消耗、永远可负担，精英1/精英2 在系统 1 预算已被转化扣光时仍必带首抽法术。`SpellDefinition.Power` 不再参与该公式。系统 2 仍不考虑精英点数、不校验也不扣除预算。
 - **三档优先级（逐字段合并）**：**关卡单独设置（最高：自定义关卡 Id `SetCustomLevelRule` > 冒险关号 `SetLevelRule` > 游戏模式 `SetGameModeRule`）> 原型/精英单独设置（较高：`SetArchetypeRule` > 初始原型 > 原版基础类型 `SetVanillaZombieRule`）> 全局默认（最低：`SetGlobalRule`）**。`null` 字段向低层回退；`Spells` 显式设为空列表表示本层禁止抽法术。
-- **系统 1（真扣预算）**：基础点数取当前原型 `ZombiePoints`（普通新僵尸）或 `ElitePoints`（精英）或原版动态点数；容量为 `elite_waves` 传入的本波剩余精英预算池 `RemainingBudget`。每次概率判定通过后，先筛出「未抽中 + 当次费用 `ceil(basePoints × Power × 当次抽取倍率)` 不超出剩余容量」的候选，**为空（所有法术都不满足）则立即停止后续抽取并保留当前已抽到的配置**，否则按权重抽 1 个并累计当次费用，钩子返回值把这笔费用从当前波剩余预算中**真扣**。
+- **系统 1（最终消耗 = 原消耗 × 法术总数对应总倍率）**：原消耗取已转化精英实际扣过的 `ElitePoints`（未转化/普通怪回退 `ZombiePoints`/原版点数）；钩子把 `RemainingBudget + 原消耗` 作为最终消耗上限传给 `RollSpells(basePoints=原消耗, remainingCapacity=上限)`。每次尝试抽取前先算「若抽中这第 i+1 个，总数为 i+1 时的总倍率 `GetCostMultiplier(rule, i)`」对应的最终消耗 `ceil(原消耗 × 该总倍率)`，超过上限立即停止并保留当前配置；候选本身只看未抽中/权重/合成冲突过滤。`totalSpent` 返回最终消耗；钩子向宿主返回 `max(0, totalSpent - 原消耗)`，宿主修正后净扣 = 原消耗 + 差额 = 最终消耗，不存在原消耗之外再加一笔法术费。
 - **合成冲突过滤（`rule.AvoidFusionDrawConflicts`，默认 `true`，支持三档合并）**：根据 `SpellFusion` 已注册配方，在同一只怪本次抽取链（已抽到的法术列表）中过滤候选——①若某配方的产物 `ResultSpellId` 已被本次抽取抽中，则不再抽该配方的任何材料法术（如已抽中产物 F，A+B→F，则跳过 A 和 B）；②若候选法术 C 本身是某配方产物，且该配方的全部材料（按多重集匹配）已经包含在本次已抽中的法术里（即 C 现在就能合成出来），则不直接抽 C。两者满足其一即跳过该候选；若因此无候选则按原规则停止并保留已抽结果。设 `AvoidFusionDrawConflicts = false` 可关闭该限制。开发者也可直接调用 `ZombieSpellRollModule.IsFusionDrawBlocked(candidate, drawnSoFar)` 查询。
 - **系统 2（不考虑精英点数）**：`SystemKind == 2`（含系统 1 下非预定动态怪）直接按「链式概率 + 权重 + 不重复」临时抽取，不校验容量、不扣除预算（钩子恒返回 0）。
 - **僵尸施法挂载与费用**：抽中的法术以僵尸为 `EntityCaster`（`ExplicitFaction = Zombie`）按 `CastIntervalTicks`（默认 180 tick）定时 `SpellSystem.TryCast` 释放；僵尸死亡/失效后自动清理调度项。**模块不豁免任何费用**，完全按法术自身的 `Cost` 设计结算——例如配置 `SunCost(25)` 且棋盘阳光足够时会真实扣除阳光并施放，阳光不足则施放失败；开发者也可自定义 `SpellCost` 实现扣能量、扣资源或不消耗等任意规则。
@@ -516,18 +519,31 @@ ZombieSpellRollModule.SetLevelRule(5, new ZombieSpellRollRule { Probabilities = 
 
 ### 6.9 设计文档「普通僵尸」内容侧实现（`MagicNormalZombieContent`）
 
-位于内容工程 `Gameplay/MagicNormalZombieContent.cs`（`MagicEdition.dll`，namespace `MagicEdition.Gameplay`），在 `MagicMod.OnModLoaded` 中初始化、`OnModUnloading` 中回收；完全基于宿主既有 `ModZombieBehaviour` / `ModContentRegistry` / `ModStatusRegistry` / `SpellBindings` API，**无需修改宿主 MOD 系统与魔法版 API**。
+位于内容工程 `Gameplay/MagicNormalZombieContent.cs`（`MagicEdition.dll`，namespace `MagicEdition.Gameplay`），在 `MagicMod.OnModLoaded` 中初始化、`OnModUnloading` 中回收；基于宿主 `ModZombieBehaviour` / `ModContentRegistry` / `ModStatusRegistry` / `SpellBindings` 及生成僵尸三态精英策略 API（`ModZombieElitePolicy`）。
 
 - **1/3 临界锁血与 idle 3s**：原版 `Zombie.UpdateDamageStates` 的断头阈值为本体血量 `< mBodyMaxHealth / 3`（整数除法）；本体在 `OnTakeDamage` 中一旦本次伤害将到达或跌破该阈值，即取消整次伤害（不触发原版断头/死亡动画），把血量锁为 `mBodyMaxHealth / 3`，`StopEating`、`mVelX=0` 并播放 `anim_idle`。宿主逻辑频率为 `TodLibConstants.TICKS_PER_SECOND = 100`，发呆 **300 ticks（3s）**内所有伤害被取消、位置与血量锁定；3s 后清锁并交回原版伤害管线（`ModZombieDamageApi.Damage` → `TakeBodyDamage` → `PlayDeathAnim` → `UpdateDeath` → `DieNoLoot`），按原版机制播放死亡动画并结算掉战利品/亡语/派系能量。**临界发呆剩余 ticks 与定身 X 经 `ModSaveApi.SetEntityData/GetEntityData` 写入僵尸实体 KV `magic_edition:critical_stun.v1`，随关卡存档 MOD 段保存/还原**，读档重建僵尸时 `OnSpawn` 从 KV 恢复，状态结束或死亡时删除 KV。仅调整了 `MagicLib/Gameplay/MagicSelfTest.cs` A04–A06 的断言范围（改为只检查数据驱动法术，避免与内容侧代码注册法术混淆）。
-- **本体与精英怪**：原版普通僵尸注册 `NormalZombieBehaviour`；精英1（点数 1、淡紫 `206,166,255`、血量 `270→370`、继承本体特性）与精英2（点数 2、深橙 `232,118,42`、断手后速度 ×4、继承本体特性）；另注册召唤专用原型（普通僵尸/小鬼/精英，出怪权重 0）。精英1/2 的 `ZombieWeight=1000`、`ElitePoints=1/2` 参与系统 1/2 精英点数筛选，并通过 `EliteWavesApi.RegisterDefaultAllowed(Elite1Id, Elite2Id)` 注册为全局兜底允许精英，**所有未单独指定精英白名单的关卡均可出这两种精英怪**（`Shutdown` 时按 Owner 清理）。
-- **关联法术与合成**：`尸界唤生`（亡灵，亡语召唤非精英普通僵尸，墓碑钻出特效）、`小鬼闹市`（亡灵，每 300 ticks 召唤非精英小鬼，血量百分比跟随召唤者，消耗自身 10% 当前血量）、`僵尸闹市`（综合，尸界唤生 + 小鬼闹市合成，亡语召唤可能为精英的普通僵尸，定时召唤同小鬼闹市）、`点火`（火，啃咬中的植物着火，每 100 ticks 扣 15% 当前血量、持续 3s、最多 3 次、已着火不重复触发）。植物着火状态 Id `magic_edition:ignite_burn` 注册于 `ModStatusRegistry`。
-- **自检**：`Gameplay/MagicNormalZombieContentSelfTest.cs` 提供 NZ01–NZ07，覆盖非临界穿透、临界锁血 90/270、发呆期 1800 伤害免疫、实体 KV 存档与读档恢复、300 ticks 后交接原版死亡动画并清理 KV、法术/配方/状态/原型注册，以及两种精英进入全局兜底允许池；无头自检合计 272 passed / 0 failed。
+- **本体与精英怪**：原版普通僵尸注册 `NormalZombieBehaviour`；精英1（点数 1、淡紫 `206,166,255`、血量 `270→370`、继承本体特性）与精英2（点数 2、深橙 `232,118,42`、断手后速度 ×4、继承本体特性）；另注册召唤专用普通/精英原型（出怪权重 0），**不再注册小鬼专用原型 `normal_zombie_imp_summoned`**。**召唤小鬼直接生成原版 `ZombieType.ZOMBIE_IMP`，不套任何自定义 `Behaviour`，因此没有 1/3 临界锁血与死亡呆立特性**，并以 `ModZombieElitePolicy.MustNotBeElite` 保证必为非精英；普通僵尸、精英1/2 与召唤普通/精英仍保留该特性。精英1/2 的 `ZombieWeight=1000`、`ElitePoints=1/2` 参与系统 1/2 精英点数筛选，并通过 `EliteWavesApi.RegisterDefaultAllowed(Elite1Id, Elite2Id)` 注册为全局兜底允许精英，**所有未单独指定精英白名单的关卡均可出这两种精英怪**（`Shutdown` 时按 Owner 清理）。
+- **普通僵尸不抽取法术；精英法术随机抽取**：内容初始化时不注册全局默认法术池，并将原版普通僵尸 `ZOMBIE_NORMAL`、原版小鬼 `ZOMBIE_IMP`、召唤专用普通/精英原型的随机抽取规则显式设为空列表；普通出怪僵尸经过 `elite_waves` PostSpawn 钩子时不会获得随机法术或法术星星。**精英1/精英2 不再在 `Behaviour.OnSpawn` 固定绑定法术**，而是各自配置 `ZombieSpellRollModule` 随机抽取规则，两池不共用：精英1 池 = `尸界唤生` + `小鬼闹市`，精英2 池 = `点火`；`僵尸闹市` 永不进入抽取池（只能选择页合成）。概率/权重/不重复/费用倍率全部走 lib 默认规则（默认链式概率 `{1, 0.5, 0.2, 0.1, 0.1}`，精英1 必中 1 个、50% 再抽中第 2 个；精英2 必中 `点火`）；费用按上一条「原消耗 × 法术总数对应总倍率」计，不额外扣法术费。抽中后的法术经 `ZombieSpellRollModule.RegisterSpellAttachment` 按各自语义动态绑定（`尸界唤生` 亡语召唤原版普通僵尸、`小鬼闹市` 定时 600 ticks 召唤原版小鬼、`点火` 啃咬条件轮询最多 3 次），绑定施法者使用 `BoundRawCaster` 在死亡后仍保留原始僵尸引用，保证亡语取回原行列。`GetHeldSpells`、派系能量与 `ZombieSpellStarRenderer` 头顶法术星星均按实际抽中结果生效。
+- **关联法术与合成**：`尸界唤生`（亡灵，法强 1.0，亡语召唤原版非精英普通僵尸，墓碑/地面出土动画）、`小鬼闹市`（亡灵，法强 **1.5**，每 **600 ticks** 直接召唤原版非精英小鬼，血量百分比跟随召唤者，消耗自身 10% 当前血量）、`僵尸闹市`（综合，**不显式设置法强**，登记配方后由合成推断 1.0 × 1.5 × 2原料倍率1.5 = **2.25**；尸界唤生 + 小鬼闹市合成，**绑定合成与选择页合成都启用**：同一僵尸同时持有两材料时合成为僵尸闹市，合并触发器 `Death | Interval(600t)` 并移除两原料绑定；效果：**亡语**触发时**必召唤精英怪2**（原版普通僵尸基底 + 召唤选项精英库只含 `magic_edition:normal_zombie_elite2`、权重 1、精英概率 100%，满血墓碑出土）；**每 600 ticks 定时触发**时**必召唤非精英的原版普通僵尸**（原版 `ZOMBIE_NORMAL` + `ModZombieElitePolicy.MustNotBeElite`，满血墓碑出土））、`点火`（火，法强 1.2，啃咬中的植物着火，每 100 ticks 扣 15% 当前血量、持续 3s、最多 3 次、已着火不重复触发）。植物着火状态 Id `magic_edition:ignite_burn` 注册于 `ModStatusRegistry`。召唤使用的三态精英策略为 `ModZombieElitePolicy`，或宿主新扩展选项 `ModVanillaZombieSpawnOptions`（自定义精英库/每项权重/精英概率，见宿主 `docs/LEVEL_SPAWN_API.md` §9；`ModContentRegistry.SpawnVanillaZombieAt/SpawnVanillaZombie` 的 options 重载，内容侧 `SummonVanillaAt(..., ModVanillaZombieSpawnOptions)` 封装）。**召唤落点按动画脚底位置**：由宿主 `ModVisualBoundsApi.TryGetZombieAnimationFoot` 取僵尸身体重动画所有可见轨道贴图包围盒的底部中心 `(CenterX, Bottom)`（逻辑屏），换算回设计像素后决定行列与水平落点，不再使用实体 `mPosX/mPosY/mRow`；`NormalZombieBehaviour.OnUpdate` 每帧缓存存活时脚底位置，亡语时重动画已移除则使用最后存活帧缓存；召唤出的僵尸在 `RiseFromGrave` 后按其自身重动画脚底 CenterX 与目标脚底 X 对齐。**读档恢复绑定**：4 个法术的 `SpellBindings.RegisterPersistFactory` 在 `RegisterRolledSpellAttachments`（内容初始化）时即预注册完整选项（Triggers/IntervalTicks/ConditionIntervalTicks=10/MaxCasts/Conditions/AimFactory/BeforeCast/BoundRawCaster），不再只在首次 BindSpell 时注册；否则新进程读档时 `RestoreSnapshots` 找不到工厂会回退为无条件选项，导致点火不啃咬也每 10 ticks 施放并耗尽 3 次 MaxCasts 后被移除、植物永不着火。`SpellLogger.Warn` 同时落盘 `%TEMP%\\magic_runtime_diag.log`；`MagicGameplay.OnUpdateFrame` 各子系统逐个 try/catch 隔离，单个异常不再阻断后续绑定轮询/合成。
+- **定时召唤间隔 600t 与墓碑/地面出土（含 3 处隐藏 bug 修复）**：
+  - 小鬼闹市与僵尸闹市的定时召唤间隔（含绑定后首次触发延时）统一为 `ImpSummonIntervalTicks = 600` ticks（6s，原版逻辑 100t/s）。
+  - 所有法术召唤物在 `SpawnZombieAt` 后统一调用原版 `Zombie.RiseFromGrave(col, row)`，进入 `PHASE_RISING_FROM_GRAVE`（默认 150t，`mAltitude=-200` 渐升出土，附泥土粒子与墓碑隆隆音效），而非直接出现在地面。
+  - 修复亡语落点掉到第 0 列：死亡僵尸 `SpellTarget.IsValid=false`，原绑定 caster 退化为 `NullCaster` 导致瞄点丢失；现通过 `SpellBindingOptions.AimFactory = BuildBindingAim`（读档恢复的 `RegisterPersistFactory` 同步带上）直接从 `Bound` 持有的原始僵尸 `mRow/mPosX` 换算行列，`FindRawZombie` 不再强制要求 `IsValid`。
+  - 修复 `僵尸闹市` 亡语召唤物只有 1 血：旧代码误传 `followHealthPercent=true, percent=0f` 被算成 `Max(1, 0)`；现亡语分支满血召唤（`followHealthPercent: false`），并在 `SummonAt` 增加 `percent > 0f` 保护。
+  - 修复亡语被 10% 当前血量费用卡死：本体已死亡（无存活有效 caster 目标）时 `CanAfford`/`TryPay` 对当前血量百分比费用豁免通过（应付 0），定时召唤存活时仍正常扣血；读档持久化绑定同样保留上述瞄点与回调。
+- **植物着火动态特效**：状态本身保留暖橙 Tint 便于辨识，同时注册世界空间顶层绘制回调（`ModWorldRenderOrderApi` localId `plant_burn_fx`，命名空间 Id `magic_edition:plant_burn_fx`，`Shutdown` 注销）。每帧对持有着火状态的植物（包围盒优先 `ModVisualBoundsApi.GetEntityBounds`，回退 `mX/mY` 转换）绘制两层暖色呼吸光晕、左/中/右三簇三层配色（外焰红橙、中焰亮橙、内焰淡黄）的泪滴形火苗（随逻辑 tick 正弦摇摆与闪烁）以及 4 颗周期上飘淡出的火星；状态移除或燃烧结束即自动消失，纯视觉不落存档。
+- **关卡预览/UI 僵尸法术隔离（修复“一进关卡 1行1列 直接召唤僵尸”）**：
+  - 根因链：关卡预览（`CutScene` 街头预告）通过 `AddZombieInRow(type, 0, ZOMBIE_WAVE_CUTSCENE=-2)` 生成真实僵尸对象（`mRow` 恒为 0、`mPosX` 在草坪右侧外），并调用 `ApplyZombieArchetype` 触发 `OnSpawn` 绑定法术；同时 `elite_waves.OnZombieAdded` 未排除 `mFromWave=-2/-3`（UI 展示僵尸），会对预览怪做系统2随机转化并触发 PostSpawn 钩子挂上抽到的法术。预览期间 `ModEvents.UpdateFrame` 照常推进 `SpellBindings.Tick` / `ZombieSpellRollModule.Tick`；预览结束时原版 `RemoveCutsceneZombies` 又对所有预览怪统一 `DieNoLoot(false)`，派发 `ZombieDied` 触发亡语。亡语瞄点在 `mRow=0`、x 超出草坪时 `OriginOf` 未检查 `Aim.Valid`（`SpellAimPoint.None` 的 Row/Col 默认是 0）便回退 `(0,0)`，于是进关卡瞬间在 **1行1列** 钻出召唤僵尸；同时预览怪清理还会虚增派系能量与档案击杀数。
+  - 隔离措施：非实战判断放在**宿主 MOD API `ModWaveApi.IsNonGameplayZombie(object)`**（识别 `mFromWave=-2` 关卡预览 / `-3` UI 展示，不含 `-1` 调试刷怪；配套 `GetZombieFromWave` / `IsCutscenePreviewZombie` / `IsUiDisplayZombie` 及 `ModZombieEventArgs`/`ModZombieView`/`ModZombieContext.IsNonGameplayZombie` 便捷属性），不再挂在 `MagicGameplay` 上。`SpellBindings`（拒绝绑定、Tick 清理预览绑定、忽略其事件触发）、`ZombieSpellRollModule`（不抽法术挂接、Tick 跳过清理）、`MagicGameplay`（不派发 zombie_spawned/zombie_damaged/zombie_died、不计击杀档案）、`MagicFactionEnergy`（不发派系能量）、`ZombieSpellStarRenderer`（预览怪头顶不画法术星星）及 `MagicNormalZombieContent` 本体/精英 Behaviour 全部通过该 MOD API 跳过非实战僵尸。
+  - **预览转化保留**：`elite_waves`（宿主内置 MOD）对预览/UI 僵尸在 `MayBeElite`/`MustBeElite` 下仍按预览路径做精英转化（转化是故意的，用于提供精英外观预览；不消耗系统1队列/预算；`MustNotBeElite` 跳过预览转化），但 `RunPostSpawnHooks` 对非实战僵尸直接跳过，不触发挂法术等玩法后处理。
+  - 瞄点兜底加固：`OriginOf` 仅在 `Aim.Valid` 时采用瞄点行列；raw 僵尸在草坪右侧外时回退最右列而非第 0 列；既无 caster 位置又无有效瞄点时返回 `Valid=false`，`SummonAt` 直接取消召唤，绝不落到 `(0,0)`。
+- **自检**：`Gameplay/MagicNormalZombieContentSelfTest.cs` 提供 NZ01–NZ14（NZ01–NZ07 覆盖临界锁血 90/270、发呆期伤害免疫、实体 KV 存档/读档恢复、300t 后交回原版死亡并清 KV、法术/配方/状态/4 个原型注册、两种精英全局兜底允许；NZ08 验证精英1/2 随机抽取规则（精英1 抽 3、精英2 抽 2、候选池排除 `僵尸闹市`、系统 1 预算为 0 时仍完整抽取）、`OnSpawn` 不再固定绑定、定时召唤间隔仍为 600t；NZ09/NZ09b 验证死亡僵尸瞄点解析为原 `(3,4)` 而非第 0 列、召唤物进入原版出土阶段 150t；NZ10 验证燃烧植物特效列表、火苗多边形与状态移除清理；NZ11 验证预览/UI 僵尸全链路隔离且模拟预览清理死亡不召唤；NZ12 验证无 caster 且 `Aim.None` 时取消召唤不落到 `(0,0)`；NZ06b 验证召唤小鬼为原版 `ZOMBIE_IMP`、无自定义原型/`Behaviour`/普通僵尸特性且普通与精英保留特性，并校验 `SpawnVanillaZombieAt` 非精英路径与非法类型拒绝；NZ13 验证普通僵尸/小鬼/召唤原型抽取池为空，普通僵尸经真实 `elite_waves` PostSpawn 钩子不会获得法术或星星，精英1/2 经同一钩子分别随机抽中 3/2 个法术并生成对应 3/2 颗星星、动态绑定触发方式正确、经真实 `SpellFusion.ProcessBoardBindings` 不会被合成为 `僵尸闹市`；NZ14 验证 `MayBeElite=0/MustBeElite=1/MustNotBeElite=2` 枚举、事件参数默认值与可写、`OnSpawning` 订阅/释放）。`elite_waves` 算法自检包含 `ModWaveApi` 识别、`PostSpawnHooks` 拦截与系统2强制精英无视概率并保留基底/行限制断言（26 passed）；宿主 `ModLevelEliteSelfTest` 包含 `ModWaveApi` 非实战识别与三态策略事件传递/回写断言。DX 与 GL `--mod-verify` 宿主总报告均为 **PASS**（MOD 加载 10 成功 / 0 失败，注入动态桥自检通过，宿主 Board/Profile 事件自检 14 passed / 0 failed），魔法版自检 **293 passed / 0 failed**。
 
 ### 6.10 全关卡僵尸/精英点数倍率（内容侧 `MagicPointMultiplierContent`）
 
 位于 `Gameplay/MagicPointMultiplierContent.cs`（`MagicEdition.dll`），完全基于宿主 `ModConfigRegistry` 与 `ModLevelRegistry.RegisterPointMultipliers` API，**不修改宿主 MOD 系统或 MagicLib**。
 
-- **菜单调整与持久化**：在游戏 MOD 菜单（F9 / modMenu）→ 魔法版（`magic_edition`）→ 配置段提供两个 Choice 配置项，点击循环切换，自动写入 `Mods/magic_edition/mod_config.ini`：
+- **菜单调整与持久化**：在游戏 MOD 菜单（F9 / modMenu）→ 魔法版（`magic_edition`）→ 配置段提供两个 Choice 配置项，点击循环切换，自动写入该 MOD 实际目录的 `mod_config.ini`（本仓库部署目录为 `Mods/魔法版/mod_config.ini`；宿主 `ModConfigRegistry` 已改为优先经 `ModLoader.GetModDirectory(ownerId)` 解析实际目录，避免在 `Mods/magic_edition` 生成只含配置文件的幻影目录而被 MOD 加载器误报为损坏 MOD）：
   - `magic_global_zombie_points_multiplier`（「全关卡僵尸点数倍率」）：选项 `1/2/3/4/5/6/8/10/12/20`，**默认 6**。
   - `magic_global_elite_points_multiplier`（「全关卡精英点数倍率(独立)」）：选项 `0/0.5/1/1.5/2/3/4/6/8`，**默认 2**。
 - **倍率语义（与宿主/elite_waves 一致）**：Z 缩放每波僵尸点数预算；`elite_waves` 系统1先用已乘 Z 的波次点数按比例算出 `rawElitePoints`，再乘 E，故**相对原版波预算的精英总预算倍率 = Z × E**（默认 `6 × 2 = 12`），E 是相对「缩放后僵尸点」的独立倍率。

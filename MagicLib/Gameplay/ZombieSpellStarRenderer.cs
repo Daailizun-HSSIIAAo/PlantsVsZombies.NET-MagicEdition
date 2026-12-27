@@ -128,7 +128,7 @@ namespace MagicEdition.Gameplay
 			foreach (ModZombieView zv in zombies)
 			{
 				object rawZombie = zv.Zombie;
-				if (rawZombie == null) continue;
+				if (rawZombie == null || ModWaveApi.IsNonGameplayZombie(rawZombie)) continue;
 				List<SpellDefinition> held = ZombieSpellRollModule.GetHeldSpells(board, rawZombie);
 				if (held == null || held.Count == 0) continue;
 

@@ -144,7 +144,7 @@ namespace MagicEdition.Spells
 		public string CustomEventName = string.Empty;
 		public bool RemoveOnTrigger;
 		public bool PersistAcrossSave = true;
-		/// <summary>非空且 PersistAcrossSave=true 时进入运行态存档；读档由注册的 PersistFactory 或自动重建。</summary>
+		/// <summary>非空且 PersistAcrossSave=true 时进入运行态存档；读档必须由注册的 PersistFactory 重建完整选项（含不可序列化委托）。工厂未注册时快照进入延迟队列，注册后自动补建，绝不降级为无条件绑定。</summary>
 		public string PersistId = string.Empty;
 		/// <summary>运行时条件谓词（AND）；所有条件为真且 BeforeCast 未取消才会释放。</summary>
 		public List<Func<SpellBindingContext, bool>> Conditions = new List<Func<SpellBindingContext, bool>>();
@@ -188,6 +188,12 @@ namespace MagicEdition.Spells
 		public int EntityKind, EntitySaveId = -1, EntityGridX = -1, EntityGridY = -1;
 		public int Triggers, IntervalTicks, InitialDelayTicks, JitterTicks, MaxCasts, CooldownTicks, ConditionIntervalTicks;
 		public bool RemoveOnTrigger, PersistAcrossSave = true;
+		/// <summary>
+		/// 该绑定是否携带无法序列化的运行时委托（条件谓词、自定义 CasterFactory/AimFactory/Selector、BeforeCast/AfterCast）。
+		/// true 时读档必须等对应 PersistFactory 注册后重建，禁止用纯标量兜底；默认 true（旧存档/手工快照缺省按最安全处理）。
+		/// 仅当原绑定全部为可序列化的标量配置（如普通 Interval）时才为 false，可无工厂自动重建。
+		/// </summary>
+		public bool RequiresFactory = true;
 		public List<string> ConditionIds = new List<string>();
 		public int CastsDone, NextTickIn = -1, NextConditionIn = -1, ReadyIn = -1, JitterSeed;
 	}
@@ -205,10 +211,17 @@ namespace MagicEdition.Spells
 			public SpellAimPoint LastAim; public bool HasLastAim; public bool Invalid;
 		}
 		private sealed class BoardState { public readonly List<Binding> Bindings = new List<Binding>(); }
+		private sealed class PendingRestore
+		{
+			public WeakReference BoardRef;
+			public SpellBindingSnapshot Snapshot;
+		}
 		private sealed class FactoryEntry { public string OwnerId, PersistId; public Func<SpellBindingRestoreContext, SpellBindingOptions> Factory; }
 		private static readonly object sGate = new object();
 		private static readonly ConditionalWeakTable<object, BoardState> sBoards = new ConditionalWeakTable<object, BoardState>();
 		private static readonly Dictionary<string, FactoryEntry> sFactories = new Dictionary<string, FactoryEntry>(StringComparer.OrdinalIgnoreCase);
+		// 读档时尚未注册 PersistFactory 的快照：延迟恢复队列。工厂注册后自动补建；绝不再用丢失委托的无条件选项兜底。
+		private static readonly List<PendingRestore> sPendingRestores = new List<PendingRestore>();
 		private static long sNextId; private static int sCastsThisTick, sDepth;
 		public const int MaxDepth = 8;
 		/// <summary>每 tick 所有绑定合计最多成功尝试次数；防亡语/反应风暴。</summary>
@@ -308,6 +321,8 @@ namespace MagicEdition.Spells
 		private static SpellBindingHandle BindCore(object boardArg, SpellTarget target, SpellDefinition def, SpellBindingOptions opt, string owner, Binding restoreFrom)
 		{
 			if (boardArg == null || def == null || !def.IsActive || !target.IsValid || opt == null) return null;
+			// 关卡预览/UI 僵尸不是实战单位：拒绝绑定法术（避免预览结束统一清除时被当成亡语触发）
+			if (target.Kind == SpellEntityKind.Zombie && ModWaveApi.IsNonGameplayZombie(RawOf(target))) return null;
 			// 僵尸绑定强制被动；主动法术不允许被动自动触发（Death/Condition/Interval/事件等）；主动绑定模式 Triggers=None 仅允许通过 CastActive 显式点击。
 			if (def.EffectiveActivation == SpellActivationMode.Active && opt.Triggers != SpellBindingTriggers.None) return null;
 			if (opt.Triggers == SpellBindingTriggers.None && def.EffectiveActivation != SpellActivationMode.Active) { /* 被动法术也可显式 CastActive/脚本触发 */ }
@@ -406,24 +421,30 @@ namespace MagicEdition.Spells
 			if (string.IsNullOrEmpty(ownerId)) return 0; int removed = 0;
 			foreach (object board in BoardObjects()) { BoardState s = For(board, false); if (s == null) continue; lock (sGate) removed += s.Bindings.RemoveAll(b => string.Equals(b.OwnerId, ownerId, StringComparison.OrdinalIgnoreCase)); }
 			SpellBindingConditionRegistry.RemoveByOwner(ownerId);
-			lock (sGate) { foreach (string k in sFactories.Where(kv => string.Equals(kv.Value.OwnerId, ownerId, StringComparison.OrdinalIgnoreCase)).Select(kv => kv.Key).ToList()) sFactories.Remove(k); }
+			lock (sGate)
+			{
+				foreach (string k in sFactories.Where(kv => string.Equals(kv.Value.OwnerId, ownerId, StringComparison.OrdinalIgnoreCase)).Select(kv => kv.Key).ToList()) sFactories.Remove(k);
+				sPendingRestores.RemoveAll(p => p != null && p.Snapshot != null && string.Equals(p.Snapshot.OwnerId, ownerId, StringComparison.OrdinalIgnoreCase));
+			}
 			return removed;
 		}
 		public static int ClearBoard(object board)
 		{
-			if (board == null) return 0; BoardState s = For(board, false); if (s == null) return 0;
+			if (board == null) return 0;
+			lock (sGate) sPendingRestores.RemoveAll(p => p != null && p.BoardRef != null && ReferenceEquals(p.BoardRef.Target, board));
+			BoardState s = For(board, false); if (s == null) return 0;
 			lock (sGate) { int n = s.Bindings.Count; s.Bindings.Clear(); return n; }
 		}
 		public static void ClearAll()
 		{
 			foreach (object board in BoardObjects()) ClearBoard(board);
-			lock (sGate) sFactories.Clear(); SpellBindingConditionRegistry.Clear(); sCastsThisTick = 0; sDepth = 0;
+			lock (sGate) { sFactories.Clear(); sPendingRestores.Clear(); } SpellBindingConditionRegistry.Clear(); sCastsThisTick = 0; sDepth = 0;
 		}
 		private static List<object> BoardObjects() { List<object> list = new List<object>(); lock (sGate) { foreach (KeyValuePair<object, BoardState> kv in sBoards) list.Add(kv.Key); } return list; }
 		public static SpellBindingInfo[] GetAll(object board)
 		{
 			BoardState s = For(board, false); if (s == null) return new SpellBindingInfo[0];
-			lock (sGate) return s.Bindings.Where(b => !b.Invalid).Select(b => new SpellBindingInfo { Id = b.Id, OwnerId = b.OwnerId, Spell = b.Def, Bound = b.Bound, Triggers = b.Opt.Triggers, IntervalTicks = b.Opt.IntervalTicks, CastsDone = b.CastsDone, NextTick = b.NextTick, NextConditionTick = b.NextConditionTick, PersistId = b.Opt.PersistId }).ToArray();
+			lock (sGate) return s.Bindings.Where(b => !b.Invalid).Select(b => new SpellBindingInfo { Id = b.Id, OwnerId = b.OwnerId, Spell = b.Def, Bound = b.Bound, Triggers = b.Opt.Triggers, IntervalTicks = b.Opt.IntervalTicks, CastsDone = b.CastsDone, NextTick = b.NextTick, NextConditionTick = b.NextConditionTick, PersistId = b.Opt.PersistId, Active = true }).ToArray();
 		}
 
 		// ================= 条件 / 触发判定 =================
@@ -508,6 +529,10 @@ namespace MagicEdition.Spells
 			for (int i = 0; i < snap.Length; i++)
 			{
 				Binding b = snap[i]; if (b.Invalid) continue;
+				if (b.Bound.Kind == SpellEntityKind.Zombie && ModWaveApi.IsNonGameplayZombie(RawOf(b.Bound)))
+				{
+					remove.Add(b.Id); continue;
+				}
 				if (!b.Bound.IsValid)
 				{
 					// 死亡事件应已同步派发；这里只清理没有 Death 监听或错过事件的失效绑定。
@@ -525,7 +550,8 @@ namespace MagicEdition.Spells
 				}
 				if (condDue) b.NextConditionTick = now + Math.Max(1, b.Opt.ConditionIntervalTicks);
 				SpellBindingTriggers trigger = intervalDue ? SpellBindingTriggers.Interval : SpellBindingTriggers.ConditionPoll;
-				TryFire(b, trigger, b.Bound, default(SpellTarget), null, trigger == SpellBindingTriggers.Interval ? "interval" : "condition_poll");
+				bool tickFired = TryFire(b, trigger, b.Bound, default(SpellTarget), null, trigger == SpellBindingTriggers.Interval ? "interval" : "condition_poll");
+				if (b.Def != null && string.Equals(b.Def.Id, "magic_edition:dianhuo", StringComparison.OrdinalIgnoreCase)) SpellLogger.Warn("[ignite] tick trigger=" + trigger + " now=" + now + " fired=" + tickFired + " casts=" + b.CastsDone + " invalid=" + b.Invalid);
 				if (b.Invalid || (b.Opt.MaxCasts > 0 && b.CastsDone >= b.Opt.MaxCasts)) remove.Add(b.Id);
 			}
 			if (remove.Count > 0) lock (sGate) state.Bindings.RemoveAll(b => remove.Contains(b.Id) || b.Invalid);
@@ -535,6 +561,7 @@ namespace MagicEdition.Spells
 		private static void NotifyRaw(object board, SpellBindingTriggers trigger, SpellEntityKind? kind, object raw, SpellTarget eventTarget, object payload, string eventName)
 		{
 			if (board == null || sDepth >= MaxDepth) return;
+			if (kind.HasValue && kind.Value == SpellEntityKind.Zombie && raw != null && ModWaveApi.IsNonGameplayZombie(raw)) return;
 			BoardState state = For(board, false); if (state == null) return;
 			Binding[] snap; lock (sGate) snap = state.Bindings.ToArray();
 			if (snap.Length == 0) return;
@@ -683,12 +710,20 @@ namespace MagicEdition.Spells
 				FactoryEntry old; if (sFactories.TryGetValue(key, out old) && old != null && !string.Equals(old.OwnerId, owner, StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("spell binding persistId collision: " + key);
 				sFactories[key] = new FactoryEntry { OwnerId = owner, PersistId = key, Factory = factory };
 			}
+			ResolvePendingRestores(key);
 			return true;
 		}
 		public static bool UnregisterPersistFactory(string persistId, string ownerId = null)
 		{
 			if (string.IsNullOrWhiteSpace(persistId)) return false;
-			lock (sGate) { FactoryEntry e; if (!sFactories.TryGetValue(persistId.Trim(), out e)) return false; if (ownerId != null && !string.Equals(e.OwnerId, ownerId, StringComparison.OrdinalIgnoreCase)) return false; sFactories.Remove(e.PersistId); return true; }
+			string key = persistId.Trim();
+			lock (sGate)
+			{
+				FactoryEntry e; if (!sFactories.TryGetValue(key, out e)) return false; if (ownerId != null && !string.Equals(e.OwnerId, ownerId, StringComparison.OrdinalIgnoreCase)) return false;
+				sFactories.Remove(e.PersistId);
+				sPendingRestores.RemoveAll(p => p != null && p.Snapshot != null && string.Equals(p.Snapshot.PersistId, key, StringComparison.OrdinalIgnoreCase));
+				return true;
+			}
 		}
 		public static List<SpellBindingSnapshot> ExportSnapshots(object board)
 		{
@@ -706,6 +741,8 @@ namespace MagicEdition.Spells
 					CastsDone = b.CastsDone, NextTickIn = b.NextTick >= 0 ? Math.Max(0, b.NextTick - now) : -1, NextConditionIn = b.NextConditionTick >= 0 ? Math.Max(0, b.NextConditionTick - now) : -1,
 					ReadyIn = b.ReadyTick > now ? b.ReadyTick - now : 0, JitterSeed = b.JitterSeed, EntityKind = (int)b.Bound.Kind
 				};
+				s.RequiresFactory = (b.Opt != null) && ((b.Opt.Conditions != null && b.Opt.Conditions.Count > 0) || b.Opt.CasterFactory != null || b.Opt.AimFactory != null
+					|| b.Opt.Selector != null || b.Opt.BeforeCast != null || b.Opt.AfterCast != null);
 				if (b.Bound.Kind == SpellEntityKind.Plant) s.EntitySaveId = ModSaveApi.GetEntitySaveId(b.Bound.Plant.Plant);
 				else if (b.Bound.Kind == SpellEntityKind.Zombie) s.EntitySaveId = ModSaveApi.GetEntitySaveId(b.Bound.Zombie.Zombie);
 				else if (b.Bound.Kind == SpellEntityKind.GridItem && b.Bound.GridItem != null) { s.EntityDefinitionId = b.Bound.GridItem.DefinitionId; s.EntityGridX = b.Bound.GridItem.GridX; s.EntityGridY = b.Bound.GridItem.GridY; }
@@ -714,6 +751,13 @@ namespace MagicEdition.Spells
 			}
 			return list;
 		}
+		/// <summary>尚未等到 PersistFactory 注册而延迟恢复的绑定数量（工厂注册后会自动补建）。</summary>
+		public static int PendingRestoreCount { get { lock (sGate) return sPendingRestores.Count; } }
+		/// <summary>
+		/// 恢复读档绑定。带运行时委托（条件谓词、自定义施法者/瞄点/选择器、BeforeCast/AfterCast）的绑定（RequiresFactory=true，旧存档缺省也按 true）必须由已注册的 PersistFactory 重建完整 SpellBindingOptions；
+		/// 找不到工厂时绝不退化成「丢失条件/委托的无条件绑定」，而是进入延迟队列等待工厂注册（RegisterPersistFactory 时自动补建）；工厂抛出异常同样延迟且记录警告。
+		/// 仅 RequiresFactory=false 的纯标量绑定（如普通 Interval）才允许无工厂自动重建。工厂提供的选项与快照标量参数用 ApplySnapshotRuntimeOptions 合并，快照运行参数权威。
+		/// </summary>
 		public static int RestoreSnapshots(object board, IEnumerable<SpellBindingSnapshot> snapshots)
 		{
 			if (board == null || snapshots == null) return 0; SpellBoard sb = new SpellBoard(board); if (!sb.IsValid) return 0; int now = SpellSystem.GetCurrentTick(board); int restored = 0;
@@ -727,22 +771,103 @@ namespace MagicEdition.Spells
 				else if (s.EntityKind == (int)SpellEntityKind.GridItem) { foreach (SpellTarget tg in sb.GetGridItems()) if (tg.GridItem != null && string.Equals(tg.GridItem.DefinitionId, s.EntityDefinitionId, StringComparison.OrdinalIgnoreCase) && tg.GridItem.GridX == s.EntityGridX && tg.GridItem.GridY == s.EntityGridY) { target = tg; break; } }
 				if (!target.IsValid) continue;
 				SpellBindingOptions opt = null;
-				lock (sGate) { FactoryEntry fe; if (sFactories.TryGetValue(s.PersistId, out fe) && fe != null && fe.Factory != null) { try { opt = fe.Factory(new SpellBindingRestoreContext { BoardObject = board, Bound = target, Spell = def, Snapshot = s }); } catch (Exception ex) { SpellLogger.Warn("binding restore factory failed for " + s.PersistId + ": " + ex.Message); } } }
+				Func<SpellBindingRestoreContext, SpellBindingOptions> factory = null; string factoryError = null;
+				lock (sGate) { FactoryEntry fe; if (sFactories.TryGetValue(s.PersistId, out fe) && fe != null) factory = fe.Factory; }
+				if (factory == null)
+				{
+					if (s.RequiresFactory) { QueuePendingRestore(board, s); continue; }
+					// 原绑定全部为可序列化标量配置（无自定义条件/施法者/瞄点/前后回调），无工厂时可安全自动重建。
+					opt = new SpellBindingOptions();
+				}
+				else
+				{
+					try { opt = factory(new SpellBindingRestoreContext { BoardObject = board, Bound = target, Spell = def, Snapshot = s }); }
+					catch (Exception ex) { factoryError = ex.Message; }
+				}
 				if (opt == null)
 				{
-					opt = new SpellBindingOptions { Triggers = (SpellBindingTriggers)s.Triggers, IntervalTicks = s.IntervalTicks, InitialDelayTicks = s.InitialDelayTicks, JitterTicks = s.JitterTicks, MaxCasts = s.MaxCasts, CooldownTicks = s.CooldownTicks, ConditionIntervalTicks = s.ConditionIntervalTicks, RemoveOnTrigger = s.RemoveOnTrigger, PersistAcrossSave = s.PersistAcrossSave, PersistId = s.PersistId, CustomEventName = s.CustomEventName, ConditionIds = s.ConditionIds != null ? new List<string>(s.ConditionIds) : new List<string>() };
+					if (s.RequiresFactory)
+					{
+						QueuePendingRestore(board, s);
+						SpellLogger.Warn("binding restore deferred: persist factory for '" + s.PersistId + "' " + (factoryError != null ? "threw: " + factoryError : "returned null"));
+						continue;
+					}
+					// 标量型绑定工厂失败时仍可无损回退到纯标量重建。
+					if (factoryError != null) SpellLogger.Warn("binding restore factory failed for scalar-only binding '" + s.PersistId + "', using scalar rebuild: " + factoryError);
+					opt = new SpellBindingOptions();
 				}
-				opt.PersistAcrossSave = s.PersistAcrossSave; opt.PersistId = s.PersistId;
+				ApplySnapshotRuntimeOptions(opt, s);
 				Binding restore = new Binding { CastsDone = s.CastsDone, NextTick = s.NextTickIn >= 0 ? now + s.NextTickIn : -1, NextConditionTick = s.NextConditionIn >= 0 ? now + s.NextConditionIn : -1, ReadyTick = now + Math.Max(0, s.ReadyIn), JitterSeed = s.JitterSeed, HasLastAim = s.Triggers == 0 };
 				SpellBindingHandle h = BindCore(board, target, def, opt, string.IsNullOrEmpty(s.OwnerId) ? "unknown" : s.OwnerId, restore);
 				if (h != null) restored++;
 			}
 			return restored;
 		}
+
+		/// <summary>工厂负责重建不可序列化的委托（Conditions/CasterFactory/AimFactory/BeforeCast/AfterCast 等）；快照负责权威的持久化标量运行参数，两者合并。</summary>
+		private static void ApplySnapshotRuntimeOptions(SpellBindingOptions opt, SpellBindingSnapshot s)
+		{
+			if (opt == null || s == null) return;
+			opt.Triggers = (SpellBindingTriggers)s.Triggers;
+			opt.IntervalTicks = s.IntervalTicks;
+			opt.InitialDelayTicks = s.InitialDelayTicks;
+			opt.JitterTicks = s.JitterTicks;
+			opt.MaxCasts = s.MaxCasts;
+			opt.CooldownTicks = s.CooldownTicks;
+			opt.ConditionIntervalTicks = s.ConditionIntervalTicks;
+			opt.RemoveOnTrigger = s.RemoveOnTrigger;
+			opt.CustomEventName = s.CustomEventName ?? string.Empty;
+			opt.PersistAcrossSave = s.PersistAcrossSave;
+			opt.PersistId = s.PersistId;
+			if (opt.ConditionIds == null) opt.ConditionIds = new List<string>();
+			if (s.ConditionIds != null) foreach (string id in s.ConditionIds) if (!string.IsNullOrEmpty(id) && !opt.ConditionIds.Contains(id)) opt.ConditionIds.Add(id);
+		}
+
+		private static void QueuePendingRestore(object board, SpellBindingSnapshot s)
+		{
+			if (board == null || s == null) return;
+			bool already = false;
+			lock (sGate)
+			{
+				for (int i = 0; i < sPendingRestores.Count; i++)
+				{
+					PendingRestore p = sPendingRestores[i];
+					if (p == null || p.Snapshot == null || p.BoardRef == null) continue;
+					if (!ReferenceEquals(p.BoardRef.Target, board)) continue;
+					if (!string.Equals(p.Snapshot.PersistId, s.PersistId, StringComparison.OrdinalIgnoreCase) || p.Snapshot.EntityKind != s.EntityKind || p.Snapshot.EntitySaveId != s.EntitySaveId) continue;
+					already = true; break;
+				}
+				if (!already) sPendingRestores.Add(new PendingRestore { BoardRef = new WeakReference(board), Snapshot = s });
+			}
+			if (!already) SpellLogger.Warn("binding restore deferred: no persist factory registered for '" + s.PersistId + "' (entityKind=" + s.EntityKind + ", saveId=" + s.EntitySaveId + "); waiting for RegisterPersistFactory");
+		}
+
+		/// <summary>PersistFactory 注册后自动补建之前因缺工厂而延迟的读档绑定；棋盘已回收/目标实体已不存在则丢弃。</summary>
+		private static void ResolvePendingRestores(string persistId)
+		{
+			if (string.IsNullOrWhiteSpace(persistId)) return;
+			List<PendingRestore> due = new List<PendingRestore>();
+			lock (sGate)
+			{
+				for (int i = sPendingRestores.Count - 1; i >= 0; i--)
+				{
+					PendingRestore p = sPendingRestores[i];
+					if (p == null || p.Snapshot == null) { sPendingRestores.RemoveAt(i); continue; }
+					if (!string.Equals(p.Snapshot.PersistId, persistId, StringComparison.OrdinalIgnoreCase)) continue;
+					sPendingRestores.RemoveAt(i); due.Add(p);
+				}
+			}
+			for (int i = 0; i < due.Count; i++)
+			{
+				PendingRestore p = due[i]; object board = p.BoardRef != null ? p.BoardRef.Target : null;
+				if (board == null) continue;
+				RestoreSnapshots(board, new SpellBindingSnapshot[] { p.Snapshot });
+			}
+		}
 		public static int Shutdown()
 		{
 			int n = 0; foreach (object board in BoardObjects()) n += ClearBoard(board);
-			lock (sGate) sFactories.Clear(); SpellBindingConditionRegistry.Clear(); sCastsThisTick = 0; sDepth = 0; return n;
+			lock (sGate) { sFactories.Clear(); sPendingRestores.Clear(); } SpellBindingConditionRegistry.Clear(); sCastsThisTick = 0; sDepth = 0; return n;
 		}
 	}
 }

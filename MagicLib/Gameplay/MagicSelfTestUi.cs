@@ -676,6 +676,60 @@ namespace MagicEdition.Gameplay
 				bool encPersist = encReload.IsUnlocked(zTest) && encReload.IsUnlocked(sunD) && !encReload.IsUnlocked(portalD);
 				MagicSpellCatalog.Unregister(zTest.Id);
 				Check("P14 non-player spells ignore configured unlocks; auto-unlock on use, persist, cannot select", zNormalized && zCannotSelect && zEncountered && sunEncountered && encPersist && sunD.UnlockCondition == null && portalD.UnlockCondition == null);
+				// P15 按原版玩家档案分文件保存；旧全局档案只迁移给首个实际载入的档案，切换档案互不串用遭遇记录/进度。
+				string profileDir = Path.Combine(Path.GetTempPath(), "magic_selftest_profiles_" + System.Diagnostics.Process.GetCurrentProcess().Id);
+				try { if (Directory.Exists(profileDir)) Directory.Delete(profileDir, true); } catch { }
+				Directory.CreateDirectory(profileDir);
+				string legacyPath = Path.Combine(profileDir, "magic_edition_profile.json");
+				SpellDefinition p15A = new SpellDefinition { Id = "magic_edition:p15_encounter_a", Name = "档案甲遭遇", UsableBy = SpellUsageFlags.Zombie, Activation = SpellActivationMode.Passive };
+				SpellDefinition p15B = new SpellDefinition { Id = "magic_edition:p15_encounter_b", Name = "档案乙遭遇", UsableBy = SpellUsageFlags.Zombie, Activation = SpellActivationMode.Passive };
+				MagicSpellCatalog.Register(p15A); MagicSpellCatalog.Register(p15B);
+				bool p15Seed = false, p15PreNoTouch = false, p15Migrated = false, p15Profile2Fresh = false, p15Profile2HasB = false, p15SwitchBack = false, p15Persist2 = false, p15Delete = false, p15DeleteLoaded = false, p15DeletedReloadFresh = false;
+				try
+				{
+					MagicProfileStore.UsePathForTests(legacyPath);
+					MagicProfile seed = MagicProfileStore.Current;
+					seed.Wins = 7; seed.ZombiesKilled = 13; seed.HighestClearedLevel = 9; seed.TotalCasts = 4;
+					seed.EncounteredSpells.Add(p15A.Id);
+					MagicProfileStore.Save();
+					p15Seed = File.Exists(legacyPath);
+					MagicProfileStore.UseProfileDirectoryForTests(profileDir, "default");
+					MagicProfile pre = MagicProfileStore.Reload();
+					p15PreNoTouch = ReferenceEquals(pre, MagicProfileStore.Current) && pre != null && pre.Wins == 0 && !pre.EncounteredSpells.Contains(p15A.Id)
+						&& !File.Exists(Path.Combine(profileDir, "magic_edition_profile_default.json")) && File.Exists(legacyPath);
+					MagicProfileStore.SwitchPlayerForTests("101");
+					MagicProfile p101 = MagicProfileStore.Current;
+					string path101 = MagicProfileStore.PathInUse;
+					p15Migrated = p101.Wins == 7 && p101.ZombiesKilled == 13 && p101.EncounteredSpells.Contains(p15A.Id)
+						&& string.Equals(Path.GetFileName(path101), "magic_edition_profile_101.json", StringComparison.OrdinalIgnoreCase)
+						&& File.Exists(legacyPath + ".migrated") && !File.Exists(legacyPath);
+					MagicProfileStore.RecordZombieKilled(); // 14，未到 5 的自动保存点；切档前应写回 101
+					MagicProfileStore.SwitchPlayerForTests("202");
+					MagicProfile p202 = MagicProfileStore.Current;
+					string path202 = MagicProfileStore.PathInUse;
+					p15Profile2Fresh = p202 != null && p202.Wins == 0 && p202.ZombiesKilled == 0 && !p202.EncounteredSpells.Contains(p15A.Id)
+						&& !string.Equals(path101, path202, StringComparison.OrdinalIgnoreCase)
+						&& string.Equals(Path.GetFileName(path202), "magic_edition_profile_202.json", StringComparison.OrdinalIgnoreCase);
+					MagicProfileStore.OnCastSucceeded(p15B);
+					p15Profile2HasB = p202.EncounteredSpells.Contains(p15B.Id) && !p202.EncounteredSpells.Contains(p15A.Id);
+					MagicProfileStore.SwitchPlayerForTests("101");
+					MagicProfile p101b = MagicProfileStore.Current;
+					p15SwitchBack = p101b.ZombiesKilled == 14 && p101b.Wins == 7 && p101b.EncounteredSpells.Contains(p15A.Id) && !p101b.EncounteredSpells.Contains(p15B.Id);
+					MagicProfileStore.SwitchPlayerForTests("202");
+					MagicProfile p202b = MagicProfileStore.Current;
+					p15Persist2 = p202b.Wins == 0 && p202b.EncounteredSpells.Contains(p15B.Id) && !p202b.EncounteredSpells.Contains(p15A.Id);
+					p15Delete = MagicProfileStore.DeleteProfileForPlayerId("101") && !File.Exists(path101) && File.Exists(path202);
+					p15DeleteLoaded = MagicProfileStore.DeleteProfileForPlayerId("202") && !File.Exists(path202);
+					MagicProfile p202c = MagicProfileStore.Current;
+					p15DeletedReloadFresh = p202c != null && p202c.Wins == 0 && p202c.ZombiesKilled == 0 && p202c.EncounteredSpells.Count == 0;
+				}
+				finally
+				{
+					try { MagicSpellCatalog.Unregister(p15A.Id); } catch { }
+					try { MagicSpellCatalog.Unregister(p15B.Id); } catch { }
+					try { Directory.Delete(profileDir, true); } catch { }
+				}
+				Check("P15 profile files per vanilla profile: legacy migrates once, switching flushes/loads separate EncounteredSpells and stats, deleted profile files cleaned", p15Seed && p15PreNoTouch && p15Migrated && p15Profile2Fresh && p15Profile2HasB && p15SwitchBack && p15Persist2 && p15Delete && p15DeleteLoaded && p15DeletedReloadFresh);
 				MagicProfileStore.UsePathForTests(Path.Combine(Path.GetTempPath(), "magic_selftest_profile_snap_" + System.Diagnostics.Process.GetCurrentProcess().Id + ".json"));
 			});
 		}

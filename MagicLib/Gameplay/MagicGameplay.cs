@@ -24,6 +24,8 @@ namespace MagicEdition.Gameplay
 		public static void SetClockForTests(int frame) { sLastFrame = frame; }
 		public static void SetObservedBoardForTests(object board) { sObservedBoard = board; }
 
+		// 非实战僵尸（关卡预览 mFromWave=-2 / UI 展示 -3）统一用宿主 MOD API：ModWaveApi.IsNonGameplayZombie(object)。
+
 		// ================= 生命周期 =================
 		public static void BindEvents()
 		{
@@ -41,6 +43,9 @@ namespace MagicEdition.Gameplay
 			ModZombieDamageApi.ZombieTakingDamage += OnZombieTakingDamage;
 			ModPlantDamageApi.PlantTakingDamage += OnPlantTakingDamage;
 			ModEvents.ModUnloading += OnAnyModUnloading;
+			ModSaveEvents.BoardSaving += OnBoardSaving;
+			ModProfileEvents.ProfileDeleting += OnProfileDeleting;
+			ModProfileEvents.ActiveProfileChanged += OnActiveProfileChanged;
 			ModLevelEventApi.ZombieDied += OnZombieDied;
 			ModLevelEventApi.PlantDied += OnPlantDied;
 			ModLevelEventApi.PlantAdded += OnPlantSpawned;
@@ -70,6 +75,9 @@ namespace MagicEdition.Gameplay
 				ModZombieDamageApi.ZombieTakingDamage -= OnZombieTakingDamage;
 				ModPlantDamageApi.PlantTakingDamage -= OnPlantTakingDamage;
 				ModEvents.ModUnloading -= OnAnyModUnloading;
+				ModSaveEvents.BoardSaving -= OnBoardSaving;
+				ModProfileEvents.ProfileDeleting -= OnProfileDeleting;
+				ModProfileEvents.ActiveProfileChanged -= OnActiveProfileChanged;
 				ModLevelEventApi.ZombieDied -= OnZombieDied;
 				ModLevelEventApi.PlantDied -= OnPlantDied;
 				ModLevelEventApi.PlantAdded -= OnPlantSpawned;
@@ -122,13 +130,14 @@ namespace MagicEdition.Gameplay
 			sObservedBoard = board;
 			try
 			{
-				ResourceRegistry.Tick(board, e.FrameCount);
-				SyncDeclarativeAutoCasts(board);
-				SpellSystem.Tick(board, e.FrameCount);
-				SpellBindings.Tick(board);
-				SpellFusion.Tick(board);
-				ZombieSpellRollModule.Tick(board);
-				SpellSystem.FlushDeferred(board);
+				// 每个子系统独立隔离异常：任一子系统（资源/自动施法/法术 tick/绑定轮询/合成/抽法术）出错不得阻断后续子系统（尤其是条件轮询点火、定时召唤与绑定合成）。
+				try { ResourceRegistry.Tick(board, e.FrameCount); } catch (Exception ex) { SpellLogger.Warn("OnUpdateFrame ResourceRegistry.Tick exception isolated: " + ex); }
+				try { SyncDeclarativeAutoCasts(board); } catch (Exception ex) { SpellLogger.Warn("OnUpdateFrame SyncDeclarativeAutoCasts exception isolated: " + ex); }
+				try { SpellSystem.Tick(board, e.FrameCount); } catch (Exception ex) { SpellLogger.Warn("OnUpdateFrame SpellSystem.Tick exception isolated: " + ex); }
+				try { SpellBindings.Tick(board); } catch (Exception ex) { SpellLogger.Warn("OnUpdateFrame SpellBindings.Tick exception isolated: " + ex); }
+				try { SpellFusion.Tick(board); } catch (Exception ex) { SpellLogger.Warn("OnUpdateFrame SpellFusion.Tick exception isolated: " + ex); }
+				try { ZombieSpellRollModule.Tick(board); } catch (Exception ex) { SpellLogger.Warn("OnUpdateFrame ZombieSpellRollModule.Tick exception isolated: " + ex); }
+				try { SpellSystem.FlushDeferred(board); } catch (Exception ex) { SpellLogger.Warn("OnUpdateFrame SpellSystem.FlushDeferred exception isolated: " + ex); }
 				MagicUI.UpdateGameChrome();
 				if (e.FrameCount > 0 && e.FrameCount % 120 == 0)
 				{
@@ -158,6 +167,25 @@ namespace MagicEdition.Gameplay
 				MagicUI.HandleLevelBoundary();
 			}
 			catch (Exception ex) { SpellLogger.Warn("LevelStarted reset exception: " + ex.Message); }
+		}
+
+		private static void OnBoardSaving(object sender, ModBoardSaveEventArgs e)
+		{
+			if (e == null || e.Board == null) return;
+			BeforeBoardSave(e.Board);
+		}
+
+		private static void OnProfileDeleting(object sender, ModProfileEventArgs e)
+		{
+			if (e == null || string.IsNullOrEmpty(e.PlayerId)) return;
+			try { MagicProfileStore.DeleteProfileForPlayerId(e.PlayerId); }
+			catch (Exception ex) { SpellLogger.Warn("profile delete event exception isolated: " + ex.Message); }
+		}
+
+		private static void OnActiveProfileChanged(object sender, ModProfileEventArgs e)
+		{
+			try { MagicProfileStore.SyncToActiveProfile(); }
+			catch (Exception ex) { SpellLogger.Warn("active profile sync exception isolated: " + ex.Message); }
 		}
 
 		private static void OnLevelLoaded(object sender, ModBoardEventArgs e)
@@ -216,14 +244,15 @@ namespace MagicEdition.Gameplay
 
 		private static void OnZombieDied(object sender, ModZombieEventArgs e)
 		{
+			if (e == null || ModWaveApi.IsNonGameplayZombie(e.Zombie)) return;
 			try { MagicProfileStore.RecordZombieKilled(); } catch { }
-			try { if (e != null) SpellBindings.NotifyZombieDied(e.Board, e.Zombie); } catch { }
-			try { if (e != null && e.Board != null) SpellSystem.NotifyTrigger(e.Board, "zombie_died", e.Zombie); } catch { }
+			try { SpellBindings.NotifyZombieDied(e.Board, e.Zombie); } catch { }
+			try { if (e.Board != null) SpellSystem.NotifyTrigger(e.Board, "zombie_died", e.Zombie); } catch { }
 		}
 		private static void OnPlantDied(object sender, ModPlantEventArgs e) { try { if (e != null) SpellBindings.NotifyPlantDied(e.Board, e.Plant); if (e != null && e.Board != null) SpellSystem.NotifyTrigger(e.Board, "plant_died", e.Plant); } catch { } }
 		private static void OnPlantRemoved(object sender, ModPlantEventArgs e) { try { if (e != null && e.Board != null) SpellSystem.NotifyTrigger(e.Board, "plant_removed", e.Plant); } catch { } }
 		private static void OnPlantSpawned(object sender, ModPlantEventArgs e) { try { if (e != null) SpellBindings.NotifyPlantSpawned(e.Board, e.Plant); if (e != null && e.Board != null) SpellSystem.NotifyTrigger(e.Board, "plant_planted", e.Plant); } catch { } }
-		private static void OnZombieSpawned(object sender, ModZombieEventArgs e) { try { if (e != null) SpellBindings.NotifyZombieSpawned(e.Board, e.Zombie); if (e != null && e.Board != null) SpellSystem.NotifyTrigger(e.Board, "zombie_spawned", e.Zombie); } catch { } }
+		private static void OnZombieSpawned(object sender, ModZombieEventArgs e) { try { if (e != null && !ModWaveApi.IsNonGameplayZombie(e.Zombie)) SpellBindings.NotifyZombieSpawned(e.Board, e.Zombie); if (e != null && !ModWaveApi.IsNonGameplayZombie(e.Zombie) && e.Board != null) SpellSystem.NotifyTrigger(e.Board, "zombie_spawned", e.Zombie); } catch { } }
 		private static void OnProjectileHit(object sender, ModProjectileEventArgs e) { try { if (e != null) SpellBindings.NotifyProjectileHit(e.Board, e.Projectile, e.TargetZombie, e); if (e != null && e.Board != null) SpellSystem.NotifyTrigger(e.Board, "projectile_hit", e); } catch { } }
 		private static void OnPlantProducedSun(object sender, ModPlantProducedSunEventArgs e) { try { if (e != null) SpellBindings.NotifyPlantProducedSun(e.Board, e.Plant, e); if (e != null && e.Board != null) SpellSystem.NotifyTrigger(e.Board, "plant_produced_sun", e); } catch { } }
 		private static void OnObstaclePlaced(object sender, SpellObstacleEventArgs e) { try { if (e != null && e.Board != null) SpellSystem.NotifyTrigger(e.Board, "obstacle_placed", e); } catch { } }
@@ -271,7 +300,7 @@ namespace MagicEdition.Gameplay
 		}
 		private static void OnZombieTakingDamage(ModZombieDamageContext d)
 		{
-			if (d == null || d.Zombie == null) return;
+			if (d == null || d.Zombie == null || ModWaveApi.IsNonGameplayZombie(d.Zombie)) return;
 			InterruptCharging(c => { foreach (SpellTarget t in c.Entities) if (t.Kind == SpellEntityKind.Zombie && ReferenceEquals(t.Zombie.Zombie, d.Zombie)) return true; return false; }, "caster-damaged");
 			try { SpellBindings.NotifyZombieDamaged(ModSceneQuery.CurrentBoard(), d.Zombie, d); } catch { }
 		}
@@ -458,6 +487,7 @@ namespace MagicEdition.Gameplay
 				bo["triggers"] = bs.Triggers; bo["intervalTicks"] = bs.IntervalTicks; bo["initialDelayTicks"] = bs.InitialDelayTicks; bo["jitterTicks"] = bs.JitterTicks; bo["maxCasts"] = bs.MaxCasts;
 				bo["cooldownTicks"] = bs.CooldownTicks; bo["conditionIntervalTicks"] = bs.ConditionIntervalTicks; bo["removeOnTrigger"] = bs.RemoveOnTrigger;
 				bo["persistAcrossSave"] = bs.PersistAcrossSave; bo["customEventName"] = bs.CustomEventName; bo["conditionIds"] = new JArray(bs.ConditionIds.ToArray());
+				bo["requiresFactory"] = bs.RequiresFactory;
 				bo["castsDone"] = bs.CastsDone; bo["nextTickIn"] = bs.NextTickIn; bo["nextConditionIn"] = bs.NextConditionIn; bo["readyIn"] = bs.ReadyIn; bo["jitterSeed"] = bs.JitterSeed;
 				binds.Add(bo);
 			}
@@ -527,7 +557,7 @@ namespace MagicEdition.Gameplay
 			return jo;
 		}
 
-		/// <summary>由 Board.SaveToFile Harmony 前缀调用：在 MOD 存档段写入前，把法术运行态同步到 ModSaveApi 的 Board KV。</summary>
+		/// <summary>由宿主 ModSaveEvents.BoardSaving 事件调用：在 MOD 存档段写入前，把法术运行态同步到 ModSaveApi 的 Board KV。</summary>
 		public static void BeforeBoardSave(object theBoard)
 		{
 			if (theBoard == null) return;
@@ -665,7 +695,9 @@ namespace MagicEdition.Gameplay
 							MaxCasts = (int?)bo["maxCasts"] ?? 0, CooldownTicks = (int?)bo["cooldownTicks"] ?? 0, ConditionIntervalTicks = (int?)bo["conditionIntervalTicks"] ?? 20,
 							RemoveOnTrigger = (bool?)bo["removeOnTrigger"] ?? false, PersistAcrossSave = (bool?)bo["persistAcrossSave"] ?? true,
 							CustomEventName = (string)bo["customEventName"] ?? string.Empty, CastsDone = (int?)bo["castsDone"] ?? 0, NextTickIn = (int?)bo["nextTickIn"] ?? -1,
-							NextConditionIn = (int?)bo["nextConditionIn"] ?? -1, ReadyIn = (int?)bo["readyIn"] ?? 0, JitterSeed = (int?)bo["jitterSeed"] ?? 0
+							NextConditionIn = (int?)bo["nextConditionIn"] ?? -1, ReadyIn = (int?)bo["readyIn"] ?? 0, JitterSeed = (int?)bo["jitterSeed"] ?? 0,
+							// 旧存档没有该字段：按最安全处理为需要工厂，等 PersistFactory 注册后延迟补建，绝不当成无条件绑定直接放行。
+							RequiresFactory = (bool?)bo["requiresFactory"] ?? true
 						};
 						JArray cids = bo["conditionIds"] as JArray;
 						if (cids != null) foreach (JToken ct in cids) { string cid = ct != null ? ct.ToString() : string.Empty; if (cid.Length > 0) bs.ConditionIds.Add(cid); }

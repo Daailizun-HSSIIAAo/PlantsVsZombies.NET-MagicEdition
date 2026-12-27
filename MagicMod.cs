@@ -1,7 +1,5 @@
 using System;
 using System.IO;
-using System.Reflection;
-using HarmonyLib;
 using Lawn.Modding;
 using MagicEdition.Gameplay;
 using MagicEdition.Spells;
@@ -130,25 +128,6 @@ namespace MagicEdition
 			ModStatusRegistry.UnregisterStatusesByOwner(MagicContent.Owner);
 			MagicProfileStore.ResetForTests();
 			MagicLevelLoadout.ClearAll();
-		}
-	}
-
-	/// <summary>在 Board.SaveToFile 原版写入前把法术运行态同步到 ModSaveApi 的 Board KV（原版存档/其它 MOD 不受影响；任何异常隔离）。</summary>
-	[HarmonyPatch]
-	public static class MagicBoardSavePatch
-	{
-		static MethodBase TargetMethod()
-		{
-			Type boardType = Type.GetType("Lawn.Board, LAWN", true);
-			MethodInfo method = boardType.GetMethod("SaveToFile", BindingFlags.Public | BindingFlags.Instance, null, new Type[] { typeof(Sexy.Buffer) }, null);
-			if (method == null) throw new MissingMemberException("Lawn.Board.SaveToFile(Sexy.Buffer)");
-			return method;
-		}
-		[HarmonyPrefix]
-		public static void Prefix(object __instance)
-		{
-			try { MagicGameplay.BeforeBoardSave(__instance); }
-			catch (Exception ex) { try { SpellLogger.Warn("MagicBoardSavePatch prefix exception: " + ex.Message); } catch { } }
 		}
 	}
 }

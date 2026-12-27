@@ -6,14 +6,20 @@
 //   本体：到达 1/3 临界值后不进入原版死亡动画，锁血为 1/3、保持 idle 不啃食不前进 3s，
 //         3s 后交回原版伤害管线进入死亡动画（原版临界值 = 本体血量 < 1/3 最大血量）
 //   精英怪1：点数1，淡紫色渲染，血量提升为370，保留本体特性
-//            法术：尸界唤生、小鬼闹市、僵尸闹市
+//            法术：尸界唤生、小鬼闹市参与随机抽取（抽取池排除僵尸闹市）
 //   精英怪2：点数2，深橙色渲染，断手后速度加快4倍
-//            法术：点火
+//            法术：点火参与随机抽取（抽取池排除僵尸闹市）
+// 用户追加口径：精英法术改由 ZombieSpellRollModule 随机抽取（不再 OnSpawn 固定绑定），僵尸闹市不参与抽取；
+//              两种精英的抽取池不共用：精英1 = 尸界唤生 + 小鬼闹市，精英2 = 点火；
+//              抽取行为（链式概率/权重/不重复/费用）完全走 lib 抽取 API 默认规则，内容侧只注册候选池。
+//              定时召唤间隔改为 600 ticks；法术召唤物统一做原版墓碑/地面出土动画（RiseFromGrave）；
+//              植物着火状态绘制动态多层火苗与火星特效。
 // ============================================================================
 using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using Lawn;
 using Lawn.Modding;
 using MagicEdition.Spells;
@@ -30,7 +36,6 @@ namespace MagicEdition.Gameplay
 		public const string SummonedNormalId = "magic_edition:normal_zombie_summoned";
 		public const string Elite1Id = "magic_edition:normal_zombie_elite1";
 		public const string Elite2Id = "magic_edition:normal_zombie_elite2";
-		public const string SummonedImpId = "magic_edition:normal_zombie_imp_summoned";
 		public const string SummonedEliteId = "magic_edition:normal_zombie_elite_summoned";
 
 		public const string SpellSummonNormal = "magic_edition:shijie_huansheng";
@@ -39,6 +44,8 @@ namespace MagicEdition.Gameplay
 		public const string SpellIgnite = "magic_edition:dianhuo";
 		public const string BurnStatusId = "magic_edition:ignite_burn";
 		public const string RecipeZombieMarket = "magic_edition:fusion_jiangshi_naoshi";
+		public const string BurnFxLocalDrawId = "plant_burn_fx";
+		public const string BurnFxWorldDrawId = OwnerId + ":" + BurnFxLocalDrawId;
 
 		// 宿主逻辑频率 TodLibConstants.TICKS_PER_SECOND = 100（1s = 100 ticks）
 		public const int TicksPerSecond = 100;
@@ -46,7 +53,7 @@ namespace MagicEdition.Gameplay
 		public const int BurnDurationTicks = 3 * TicksPerSecond; // 着火持续 3s = 300 ticks
 		public const int BurnTickIntervalTicks = 100; // 文档直接指定每 100 ticks 扣血
 		public const float BurnHealthPercent = 0.15f;
-		public const int ImpSummonIntervalTicks = 300; // 文档直接指定每 300 ticks 召唤
+		public const int ImpSummonIntervalTicks = 600; // 用户指定：法术定时召唤间隔由 300 改为 600 ticks（首次也在 600 ticks 后触发）
 		private const string CriticalStunSaveKey = "magic_edition:critical_stun.v1";
 		public const int IgniteMaxCasts = 3;
 		public const float SummonHealthCostPercent = 0.10f;
@@ -63,8 +70,16 @@ namespace MagicEdition.Gameplay
 		private static readonly FieldInfo sBodyMaxHealth = Field("mBodyMaxHealth");
 		private static readonly FieldInfo sTargetPlant = Field("mTargetPlantID");
 		private static readonly FieldInfo sZombiePhase = Field("mZombiePhase");
+		private static readonly FieldInfo sRow = Field("mRow");
+		private static readonly FieldInfo sPosX = Field("mPosX");
+		private static readonly FieldInfo sPixelX = Field("mX");
+		private static readonly FieldInfo sPhaseCounter = Field("mPhaseCounter");
 		private static readonly object sPhaseDying = sZombieT != null && sZombieT.Assembly.GetType("Lawn.ZombiePhase") != null
 			? Enum.Parse(sZombieT.Assembly.GetType("Lawn.ZombiePhase"), "PHASE_ZOMBIE_DYING") : null;
+		private static readonly object sPhaseNormal = sZombieT != null && sZombieT.Assembly.GetType("Lawn.ZombiePhase") != null
+			? Enum.Parse(sZombieT.Assembly.GetType("Lawn.ZombiePhase"), "PHASE_ZOMBIE_NORMAL") : null;
+		private static readonly object sPhaseRisingFromGrave = sZombieT != null && sZombieT.Assembly.GetType("Lawn.ZombiePhase") != null
+			? Enum.Parse(sZombieT.Assembly.GetType("Lawn.ZombiePhase"), "PHASE_RISING_FROM_GRAVE") : null;
 		private static readonly MethodInfo sRiseFromGrave = sZombieT != null
 			? sZombieT.GetMethod("RiseFromGrave", BindingFlags.Public | BindingFlags.Instance, null, new Type[] { typeof(int), typeof(int) }, null)
 			: null;
@@ -84,8 +99,18 @@ namespace MagicEdition.Gameplay
 		private static readonly MethodInfo sPlayDeathAnim = sZombieT != null
 			? sZombieT.GetMethod("PlayDeathAnim", BindingFlags.Public | BindingFlags.Instance, null, new Type[] { typeof(uint) }, null)
 			: null;
+		private static readonly Type sZombieAttackType = sZombieT != null ? sZombieT.GetNestedType("ZombieAttackType", BindingFlags.Public | BindingFlags.NonPublic) : null;
+		private static readonly MethodInfo sFindPlantTarget = sZombieT != null && sZombieAttackType != null
+			? sZombieT.GetMethod("FindPlantTarget", BindingFlags.Public | BindingFlags.Instance, null, new Type[] { sZombieAttackType }, null)
+			: null;
+		private static readonly object sAttackTypeChew = sZombieAttackType != null ? Enum.Parse(sZombieAttackType, "ATTACKTYPE_CHEW") : null;
 
 		[ThreadStatic] private static SpellBindingTriggers sLastBindingTrigger;
+		// 僵尸闹市召唤选项：精英库只含精英怪2、权重1、精英概率100%（必召唤精英2）。
+		private static readonly ModVanillaZombieSpawnOptions ZombieMarketEliteOptions = new ModVanillaZombieSpawnOptions { EliteChance = 1f }.AddElite(Elite2Id, 1f);
+		// 最近一次存活时按重动画可见贴图包围盒算出的脚底位置（设计像素坐标）；亡语时重动画已移除，用这里缓存的动画脚位置。
+		private sealed class FootSnapshot { public float DesignX; public float DesignY; }
+		private static readonly ConditionalWeakTable<object, FootSnapshot> sLastFoot = new ConditionalWeakTable<object, FootSnapshot>();
 
 		private static FieldInfo Field(string name)
 		{
@@ -123,7 +148,21 @@ namespace MagicEdition.Gameplay
 			Set(sBodyHealth, zombie, hp);
 			if (maxHp > 0) Set(sBodyMaxHealth, zombie, maxHp);
 		}
-		public static object GetEatingPlant(object zombie) { return sTargetPlant != null ? sTargetPlant.GetValue(zombie) : null; }
+		/// <summary>
+		/// 取僵尸当前正在啃咬的植物。原版普通啃咬不会写 mTargetPlantID（该字段仅蹦极等特殊僵尸使用），
+		/// 因此优先 mTargetPlantID，空时调用原版 Zombie.FindPlantTarget(ATTACKTYPE_CHEW) 按僵尸啃咬攻击框找当前目标植物。
+		/// </summary>
+		public static object GetEatingPlant(object zombie)
+		{
+			if (zombie == null) return null;
+			object bound = sTargetPlant != null ? sTargetPlant.GetValue(zombie) : null;
+			if (bound != null) return bound;
+			if (sFindPlantTarget != null && sAttackTypeChew != null)
+			{
+				try { return sFindPlantTarget.Invoke(zombie, new object[] { sAttackTypeChew }); } catch { return null; }
+			}
+			return null;
+		}
 
 		/// <summary>原版 1/3 临界阈值（整数除法，与 Zombie.UpdateDamageStates 一致）。</summary>
 		public static int CriticalThreshold(int maxHealth) { return maxHealth / 3; }
@@ -156,33 +195,183 @@ namespace MagicEdition.Gameplay
 			catch { return 0; }
 		}
 
+		// ===================== 动画脚底位置（召唤落点） =====================
+
+		/// <summary>取当前重动画的脚底设计坐标：可见轨道贴图包围盒的底部中心（Bottom, CenterX）→ 逻辑屏 → 设计像素。失败返回 false。</summary>
+		private static bool TryGetCurrentAnimationFootDesign(object board, object rawZombie, out float designX, out float designY)
+		{
+			designX = 0f; designY = 0f;
+			if (rawZombie == null || board == null) return false;
+			float screenX, screenY;
+			if (!ModVisualBoundsApi.TryGetZombieAnimationFoot(rawZombie, out screenX, out screenY)) return false;
+			designX = ModNativeWorldApi.ScreenToDesignX(board, screenX);
+			designY = ModNativeWorldApi.ScreenToDesignY(board, screenY);
+			return true;
+		}
+
+		/// <summary>存活期间缓存动画脚底位置（每次正常 Update 刷新）；不读取实体 mPosX/mPosY 作为落点。</summary>
+		private static void CaptureAnimationFoot(object board, object rawZombie)
+		{
+			float dx, dy;
+			if (!TryGetCurrentAnimationFootDesign(board, rawZombie, out dx, out dy)) return;
+			FootSnapshot snap = sLastFoot.GetOrCreateValue(rawZombie);
+			snap.DesignX = dx; snap.DesignY = dy;
+		}
+
+		/// <summary>优先当前动画脚底；亡语/死亡动画已移除时回退到最近一次存活缓存。不使用 mPosX/mPosY/mRow。</summary>
+		private static bool TryGetAnimationFootDesign(object board, object rawZombie, out float designX, out float designY)
+		{
+			designX = 0f; designY = 0f;
+			if (rawZombie == null) return false;
+			if (TryGetCurrentAnimationFootDesign(board, rawZombie, out designX, out designY))
+			{
+				FootSnapshot live = sLastFoot.GetOrCreateValue(rawZombie);
+				live.DesignX = designX; live.DesignY = designY;
+				return true;
+			}
+			FootSnapshot cached;
+			if (sLastFoot.TryGetValue(rawZombie, out cached) && cached != null)
+			{
+				designX = cached.DesignX; designY = cached.DesignY;
+				return true;
+			}
+			return false;
+		}
+
 		public static void Initialize()
 		{
 			RegisterStatuses();
 			RegisterSpells();
+			RegisterRolledSpellAttachments();
 			RegisterRecipes();
 			RegisterArchetypes();
+			RegisterDefaultZombieSpellRule();
+		}
+
+		/// <summary>
+		/// 默认抽取策略：普通僵尸、小鬼与召唤专用原型不抽取法术；
+		/// 精英1 抽取池 = 尸界唤生 + 小鬼闹市，精英2 抽取池 = 点火（两池不共用），
+		/// 明确排除 `僵尸闹市`（不参与抽取，只能通过选择页合成获取）。
+		/// 内容侧只注册候选池，抽取行为（链式概率、权重、不重复、预算费用）完全由 ZombieSpellRollModule 默认规则决定，不自定义抽取参数。
+		/// 不注册全局默认法术池，避免普通出怪僵尸经 elite_waves PostSpawn 钩子随机挂载法术。
+		/// </summary>
+		private static void RegisterDefaultZombieSpellRule()
+		{
+			ZombieSpellRollRule noRoll = new ZombieSpellRollRule { Spells = new List<ZombieSpellPoolEntry>() };
+			ZombieSpellRollModule.SetVanillaZombieRule(ZombieType.ZOMBIE_NORMAL, noRoll);
+			ZombieSpellRollModule.SetVanillaZombieRule(ZombieType.ZOMBIE_IMP, noRoll);
+			foreach (string id in new string[] { SummonedNormalId, SummonedEliteId })
+			{
+				int archetypeId = ModContentRegistry.GetZombieArchetypeId(id);
+				if (archetypeId > 0) ZombieSpellRollModule.SetArchetypeRule(archetypeId, noRoll);
+			}
+			int elite1Arch = ModContentRegistry.GetZombieArchetypeId(Elite1Id);
+			if (elite1Arch > 0) ZombieSpellRollModule.SetArchetypeRule(elite1Arch, BuildEliteSpellDrawRule(SpellSummonNormal, SpellImpMarket));
+			int elite2Arch = ModContentRegistry.GetZombieArchetypeId(Elite2Id);
+			if (elite2Arch > 0) ZombieSpellRollModule.SetArchetypeRule(elite2Arch, BuildEliteSpellDrawRule(SpellIgnite));
+		}
+
+		/// <summary>
+		/// 精英候选池规则：基于 ZombieSpellRollModule 默认抽取规则（CreateDefault：链式概率/权重/不重复/默认费用倍率）只替换候选法术池，
+		/// 不自定义任何抽取参数。抽取个数由 lib 默认概率决定（精英1 池内 2 个法术：必中 1 个、再 50% 抽中第 2 个；精英2 池内仅点火：必中 1 个）；
+		/// 费用走 lib 默认计算：不额外扣法术费，按最终法术总数取总倍率乘原消耗：最终消耗 = ceil(原消耗 × 总倍率)，
+		/// 1 个法术 ×1、2 个法术总共 ×1.5、3 个法术总共 ×2.25（不是逐个倍率相加；系统 2 不校验预算）。
+		/// </summary>
+		private static ZombieSpellRollRule BuildEliteSpellDrawRule(params string[] spellIds)
+		{
+			ZombieSpellRollRule rule = ZombieSpellRollRule.CreateDefault();
+			rule.Spells = new List<ZombieSpellPoolEntry>();
+			foreach (string id in spellIds) rule.Spells.Add(new ZombieSpellPoolEntry(id, 1f));
+			rule.CastIntervalTicks = ImpSummonIntervalTicks;
+			return rule;
+		}
+
+		/// <summary>抽中法术按各自语义建立触发绑定（亡语/定时/条件轮询），而非固定预先绑定。</summary>
+		private static void RegisterRolledSpellAttachments()
+		{
+			ZombieSpellRollModule.RegisterSpellAttachment(SpellSummonNormal, AttachRolledSpell);
+			ZombieSpellRollModule.RegisterSpellAttachment(SpellImpMarket, AttachRolledSpell);
+			ZombieSpellRollModule.RegisterSpellAttachment(SpellZombieMarket, AttachRolledSpell);
+			ZombieSpellRollModule.RegisterSpellAttachment(SpellIgnite, AttachRolledSpell);
+			// 关键：读档恢复绑定发生在新的进程里，此时可能还没有任何新抽中法术去调用 BindSpell。
+			// 必须在内容初始化时就为 4 个法术注册持久化工厂，否则 RestoreSnapshots 找不到工厂会回退成无条件选项：
+			// 点火会每 10 ticks 无条件施放（啃咬条件/施法者/Aim 工厂全部丢失），3 次 MaxCasts 后绑定被移除，植物永远不会着火；
+			// 尸界唤生/僵尸闹市恢复后也会丢失 BoundRawCaster 与 Death/Interval 语义。这里的工厂参数必须与 AttachRolledSpell/BindSpell 完全一致。
+			RegisterZombieBindingPersistFactory(SpellSummonNormal, SpellBindingTriggers.Death, 0, null, 0);
+			RegisterZombieBindingPersistFactory(SpellImpMarket, SpellBindingTriggers.Interval, ImpSummonIntervalTicks, null, 0);
+			RegisterZombieBindingPersistFactory(SpellZombieMarket, SpellBindingTriggers.Death | SpellBindingTriggers.Interval, ImpSummonIntervalTicks, null, 0);
+			RegisterZombieBindingPersistFactory(SpellIgnite, SpellBindingTriggers.ConditionPoll, 0, IgniteCondition, IgniteMaxCasts);
+		}
+
+		/// <summary>注册抽中法术绑定的持久化工厂（读档重建完整 SpellBindingOptions：触发器/条件/MaxCasts/AimFactory/BeforeCast/BoundRawCaster）。</summary>
+		private static void RegisterZombieBindingPersistFactory(string spellId, SpellBindingTriggers triggers, int intervalTicks,
+			Func<SpellBindingContext, bool> condition, int maxCasts)
+		{
+			string persistId = BindingPersistId(spellId);
+			try
+			{
+				using (ModContext.Activate(new ModOwner(OwnerId, "magic_edition", typeof(MagicNormalZombieContent).Assembly)))
+				{
+					SpellBindings.RegisterPersistFactory(persistId, rc => new SpellBindingOptions
+					{
+						Triggers = triggers,
+						IntervalTicks = intervalTicks,
+						MaxCasts = maxCasts,
+						PersistId = persistId,
+						ConditionIntervalTicks = 10,
+						PersistAcrossSave = true,
+						AimFactory = BuildBindingAim,
+						CasterFactory = BoundCasterFactory,
+						BeforeCast = c => { sLastBindingTrigger = c != null ? c.Trigger : SpellBindingTriggers.None; },
+						Conditions = condition != null ? new List<Func<SpellBindingContext, bool>> { condition } : new List<Func<SpellBindingContext, bool>>()
+					});
+				}
+			}
+			catch (Exception ex) { SpellLogger.Warn("magic_edition binding persist factory register failed (" + persistId + "): " + ex.Message); }
+		}
+
+		private static bool AttachRolledSpell(object board, object zombie, SpellDefinition def)
+		{
+			if (def == null) return false;
+			if (string.Equals(def.Id, SpellSummonNormal, StringComparison.OrdinalIgnoreCase))
+				return BindSpell(board, zombie, SpellSummonNormal, SpellBindingTriggers.Death) != null;
+			if (string.Equals(def.Id, SpellImpMarket, StringComparison.OrdinalIgnoreCase))
+				return BindSpell(board, zombie, SpellImpMarket, SpellBindingTriggers.Interval, ImpSummonIntervalTicks) != null;
+			if (string.Equals(def.Id, SpellZombieMarket, StringComparison.OrdinalIgnoreCase))
+				return BindSpell(board, zombie, SpellZombieMarket, SpellBindingTriggers.Death | SpellBindingTriggers.Interval, ImpSummonIntervalTicks) != null;
+			if (string.Equals(def.Id, SpellIgnite, StringComparison.OrdinalIgnoreCase))
+			{
+				SpellBindingHandle igniteHandle = BindSpell(board, zombie, SpellIgnite, SpellBindingTriggers.ConditionPoll, condition: IgniteCondition, maxCasts: IgniteMaxCasts);
+				SpellLogger.Warn("[ignite] fresh attach zombie=" + RuntimeHelpers.GetHashCode(zombie) + " bound=" + (igniteHandle != null));
+				return igniteHandle != null;
+			}
+			return false;
 		}
 
 		public static void Shutdown()
 		{
 			try { ModVanillaObjectApi.UnregisterZombieBehaviour((int)ZombieType.ZOMBIE_NORMAL); } catch { }
-			foreach (string id in new string[] { Elite1Id, Elite2Id, SummonedNormalId, SummonedImpId, SummonedEliteId })
+			foreach (string id in new string[] { Elite1Id, Elite2Id, SummonedNormalId, SummonedEliteId })
 			{
 				try { ModContentRegistry.UnregisterZombieArchetype(id); } catch { }
 			}
 			try { SpellFusion.UnregisterRecipe(RecipeZombieMarket); } catch { }
 			foreach (string id in new string[] { SpellSummonNormal, SpellImpMarket, SpellZombieMarket, SpellIgnite })
 			{
+				try { ZombieSpellRollModule.UnregisterSpellAttachment(id); } catch { }
 				try { MagicSpellCatalog.Unregister(id); } catch { }
 			}
 			try { SpellBindings.UnregisterPersistFactory(BindingPersistId(SpellSummonNormal)); } catch { }
 			try { SpellBindings.UnregisterPersistFactory(BindingPersistId(SpellImpMarket)); } catch { }
 			try { SpellBindings.UnregisterPersistFactory(BindingPersistId(SpellZombieMarket)); } catch { }
 			try { SpellBindings.UnregisterPersistFactory(BindingPersistId(SpellIgnite)); } catch { }
+			try { ModWorldRenderOrderApi.Unregister(!string.IsNullOrEmpty(sBurnFxRegisteredNs) ? sBurnFxRegisteredNs : BurnFxWorldDrawId); } catch { }
+			sBurnFxRegisteredNs = string.Empty;
 			try { ModStatusRegistry.UnregisterStatus(BurnStatusId); } catch { }
 			try { EliteWavesApi.RemoveByOwner(OwnerId); } catch { }
 		}
+
+		private static string sBurnFxRegisteredNs = string.Empty;
 
 		private static void RegisterStatuses()
 		{
@@ -198,11 +387,14 @@ namespace MagicEdition.Gameplay
 				TintR = 255, TintG = 130, TintB = 60,
 				PersistAcrossSave = true
 			});
+			try { sBurnFxRegisteredNs = ModWorldRenderOrderApi.Register(BurnFxLocalDrawId, ModWorldRenderLayer.Top, DrawBurnWorldCallback, false); }
+			catch (Exception ex) { SpellLogger.Warn("[ignite] burn fx register failed: " + ex.Message); }
+			SpellLogger.Warn("[ignite] burn fx registered ns=" + sBurnFxRegisteredNs);
 		}
 
 		private static void RegisterSpells()
 		{
-			// 尸界唤生：亡语召唤非精英普通僵尸，特效模仿墓碑钻出僵尸
+			// 尸界唤生：亡语召唤原版非精英普通僵尸（与僵尸闹市亡语同款直接生成，不套自定义原型），特效模仿墓碑钻出僵尸
 			MagicSpellCatalog.Register(new SpellDefinition
 			{
 				OwnerId = OwnerId, Id = SpellSummonNormal, Name = "尸界唤生",
@@ -215,49 +407,52 @@ namespace MagicEdition.Gameplay
 				{
 					if (sLastBindingTrigger != SpellBindingTriggers.Death) return;
 					ZombieOrigin origin = OriginOf(ctx);
-					object z = SummonAt(ctx, SummonedNormalId, origin, false, 0f);
-					if (z != null) RiseFromGrave(z, ctx, origin);
+					SummonVanillaAt(ctx, (int)ZombieType.ZOMBIE_NORMAL, origin, false, 0f, ModZombieElitePolicy.MustNotBeElite);
 				})
 			});
 
-			// 小鬼闹市：每 300 ticks 召唤非精英小鬼僵尸（血量百分比跟随召唤者），消耗自身 10% 当前血量
+			// 小鬼闹市：每 600 ticks 召唤非精英小鬼僵尸（血量百分比跟随召唤者，墓碑出土），消耗自身 10% 当前血量
 			MagicSpellCatalog.Register(new SpellDefinition
 			{
 				OwnerId = OwnerId, Id = SpellImpMarket, Name = "小鬼闹市",
 				School = SpellSchoolKind.Spirit, SchoolId = "undead",
-				Weight = 1f, Power = 1f,
+				Weight = 1f, Power = 1.5f,
 				UsableBy = SpellUsageFlags.Zombie, Activation = SpellActivationMode.Passive,
 				Targeting = SpellTargetingMode.None,
 				Cost = new CurrentHealthPercentCost(SummonHealthCostPercent),
 				Effect = new ActionEffect(ctx =>
 				{
 					ZombieOrigin origin = OriginOf(ctx);
-					SummonAt(ctx, SummonedImpId, origin, true, 1f);
+					SummonVanillaAt(ctx, (int)ZombieType.ZOMBIE_IMP, origin, true, 1f, ModZombieElitePolicy.MustNotBeElite);
 				})
 			});
 
-			// 僵尸闹市：尸界唤生+小鬼闹市合成；亡语召唤可能为精英的普通僵尸，定时召唤效果同小鬼闹市
+			// 僵尸闹市：尸界唤生+小鬼闹市合成；不显式设置法强，由合成系统按原料推断（1.0 × 1.5 × 2原料倍率1.5 = 2.25）。
+			// 效果：亡语触发时必召唤精英怪2（原版普通僵尸基底 + 指定精英2原型，满血、墓碑出土）；
+			// 每 600 ticks 定时触发时必召唤非精英的原版普通僵尸（MustNotBeElite，满血、墓碑出土）。
 			MagicSpellCatalog.Register(new SpellDefinition
 			{
 				OwnerId = OwnerId, Id = SpellZombieMarket, Name = "僵尸闹市",
 				School = SpellSchoolKind.Spirit, SchoolId = "undead",
-				Weight = 0.2f, Power = 1.5f,
+				Weight = 0.2f,
 				UsableBy = SpellUsageFlags.Zombie, Activation = SpellActivationMode.Passive,
 				Targeting = SpellTargetingMode.None,
 				Cost = new CurrentHealthPercentCost(SummonHealthCostPercent),
 				Effect = new ActionEffect(ctx =>
 				{
 					ZombieOrigin origin = OriginOf(ctx);
-					if (sLastBindingTrigger == SpellBindingTriggers.Death)
+					object casterRaw = RawZombieOf(ctx);
+					bool isDeath = sLastBindingTrigger == SpellBindingTriggers.Death || casterRaw == null
+						|| IsDeadOrDying(casterRaw) || GetHealth(casterRaw) <= 0;
+					if (isDeath)
 					{
-						string id = PickEliteSummonId();
-						bool grave = id == SummonedNormalId;
-						object z = SummonAt(ctx, id, origin, true, 0f);
-						if (z != null && grave) RiseFromGrave(z, ctx, origin);
+						// 亡语：必召唤精英怪2
+						SummonVanillaAt(ctx, (int)ZombieType.ZOMBIE_NORMAL, origin, false, 0f, ZombieMarketEliteOptions);
 					}
 					else
 					{
-						SummonAt(ctx, SummonedImpId, origin, true, 1f);
+						// 每 600 ticks 定时：只召唤非精英的原版普通僵尸，绝不精英化
+						SummonVanillaAt(ctx, (int)ZombieType.ZOMBIE_NORMAL, origin, false, 0f, ModZombieElitePolicy.MustNotBeElite);
 					}
 				})
 			});
@@ -275,8 +470,9 @@ namespace MagicEdition.Gameplay
 				{
 					object raw = RawZombieOf(ctx);
 					object plant = GetEatingPlant(raw);
-					if (plant == null || ModStatusRegistry.HasStatus(plant, BurnStatusId)) return;
-					ModStatusRegistry.ApplyStatus(plant, BurnStatusId, BurnDurationTicks, 1, raw);
+					if (plant == null || ModStatusRegistry.HasStatus(plant, BurnStatusId)) { SpellLogger.Warn("[ignite] effect skipped raw=" + (raw != null) + " plant=" + (plant != null)); return; }
+					bool burned = ModStatusRegistry.ApplyStatus(plant, BurnStatusId, BurnDurationTicks, 1, raw);
+					SpellLogger.Warn("[ignite] effect applied=" + burned + " hasStatus=" + ModStatusRegistry.HasStatus(plant, BurnStatusId));
 				})
 			});
 		}
@@ -290,6 +486,8 @@ namespace MagicEdition.Gameplay
 				Materials = new List<string> { SpellSummonNormal, SpellImpMarket },
 				ResultSpellId = SpellZombieMarket,
 				EnableOnLoadout = true,
+				// 同一僵尸同时持有尸界唤生 + 小鬼闹市（精英1 抽中两个材料，或其它 MOD 绑定）时立即合成为僵尸闹市：
+				// 合并两材料绑定的触发器（Death | Interval 600t）后绑定产物，移除两个原料绑定。
 				EnableOnBinding = true
 			});
 		}
@@ -328,14 +526,6 @@ namespace MagicEdition.Gameplay
 
 			ModContentRegistry.RegisterZombieArchetype(new ModZombieArchetypeDefinition
 			{
-				OwnerId = OwnerId, Id = "normal_zombie_imp_summoned", Name = "小鬼僵尸（召唤）",
-				BaseZombieType = (int)ZombieType.ZOMBIE_IMP,
-				ZombiePoints = 0, ElitePoints = 0, ZombieWeight = 0,
-				Behaviour = normalBehaviour
-			}, OwnerId);
-
-			ModContentRegistry.RegisterZombieArchetype(new ModZombieArchetypeDefinition
-			{
 				OwnerId = OwnerId, Id = "normal_zombie_elite_summoned", Name = "普通僵尸精英（召唤）",
 				BaseZombieType = (int)ZombieType.ZOMBIE_NORMAL,
 				ZombiePoints = 0, ElitePoints = 1, ZombieWeight = 0,
@@ -358,10 +548,11 @@ namespace MagicEdition.Gameplay
 		{
 			public override void OnSpawn(ModZombieContext theCtx)
 			{
-				if (theCtx == null) return;
+				if (theCtx == null || ModWaveApi.IsNonGameplayZombie(theCtx.Zombie)) return;
 				// 读档重建僵尸实例时 OnSpawn 会重新触发，从实体 KV 恢复临界发呆状态
 				theCtx.Data = LoadCriticalStun(theCtx);
 				theCtx.CustomFloat = GetVelX(theCtx.Zombie);
+				CaptureAnimationFoot(theCtx.Board, theCtx.Zombie);
 			}
 
 			public override void OnDeath(ModZombieContext theCtx)
@@ -371,7 +562,7 @@ namespace MagicEdition.Gameplay
 
 			public override bool OnTakeDamage(ModZombieContext theCtx, ref int theDamage, ref uint theDamageFlags)
 			{
-				if (theCtx == null || theCtx.Zombie == null) return false;
+				if (theCtx == null || theCtx.Zombie == null || ModWaveApi.IsNonGameplayZombie(theCtx.Zombie)) return false;
 				CriticalStunState st = theCtx.Data as CriticalStunState;
 				if (st != null && st.RemainingTicks > 0) return true; // 锁血为 1/3：发呆期间取消全部伤害
 				int max = GetMaxHealth(theCtx.Zombie);
@@ -388,7 +579,10 @@ namespace MagicEdition.Gameplay
 
 			public override void OnUpdate(ModZombieContext theCtx)
 			{
-				if (theCtx == null || theCtx.Zombie == null || theCtx.IsDead || IsDeadOrDying(theCtx.Zombie)) return;
+				if (theCtx == null || theCtx.Zombie == null || ModWaveApi.IsNonGameplayZombie(theCtx.Zombie)) return;
+				// 每帧记录当前重动画脚底位置：亡语时身体重动画已被移除，仍可用最后存活帧的动画脚底位置召唤。
+				if (!theCtx.IsDead && !IsDeadOrDying(theCtx.Zombie)) CaptureAnimationFoot(theCtx.Board, theCtx.Zombie);
+				if (theCtx.IsDead || IsDeadOrDying(theCtx.Zombie)) return;
 				int max = GetMaxHealth(theCtx.Zombie);
 				int threshold = CriticalThreshold(max);
 				int hp = GetHealth(theCtx.Zombie);
@@ -490,23 +684,13 @@ namespace MagicEdition.Gameplay
 		private sealed class NormalZombieElite1Behaviour : NormalZombieBehaviour
 		{
 			public NormalZombieElite1Behaviour(ModZombieBehaviour baseBehaviour) { }
-			public override void OnSpawn(ModZombieContext theCtx)
-			{
-				base.OnSpawn(theCtx);
-				BindSpell(theCtx, SpellSummonNormal, SpellBindingTriggers.Death);
-				BindSpell(theCtx, SpellImpMarket, SpellBindingTriggers.Interval, ImpSummonIntervalTicks);
-				BindSpell(theCtx, SpellZombieMarket, SpellBindingTriggers.Death | SpellBindingTriggers.Interval, ImpSummonIntervalTicks);
-			}
+			// 法术由 ZombieSpellRollModule 随机抽取并在抽中后按语义动态绑定，OnSpawn 不再固定绑定。
 		}
 
 		private sealed class NormalZombieElite2Behaviour : NormalZombieBehaviour
 		{
 			public NormalZombieElite2Behaviour(ModZombieBehaviour baseBehaviour) { }
-			public override void OnSpawn(ModZombieContext theCtx)
-			{
-				base.OnSpawn(theCtx);
-				BindSpell(theCtx, SpellIgnite, SpellBindingTriggers.ConditionPoll, condition: IgniteCondition, maxCasts: IgniteMaxCasts);
-			}
+			// 法术由 ZombieSpellRollModule 随机抽取并在抽中后按语义动态绑定，OnSpawn 不再固定绑定。
 
 			public override void OnUpdate(ModZombieContext theCtx)
 			{
@@ -524,48 +708,100 @@ namespace MagicEdition.Gameplay
 		private static bool IgniteCondition(SpellBindingContext ctx)
 		{
 			object raw = ctx != null && ctx.Bound.IsValid ? FindRawZombie(ctx.Bound, ctx.BoardObject) : null;
-			if (raw == null || !IsEating(raw)) return false;
+			if (raw == null) { IgniteTrace(null, "raw=null"); return false; }
 			object plant = GetEatingPlant(raw);
-			return plant != null && !ModStatusRegistry.HasStatus(plant, BurnStatusId);
+			bool eating = IsEating(raw);
+			bool burning = plant != null && ModStatusRegistry.HasStatus(plant, BurnStatusId);
+			bool ok = eating && plant != null && !burning;
+			IgniteTrace(raw, "eating=" + eating + " plant=" + (plant != null) + " burning=" + burning + " -> " + ok);
+			return ok;
+		}
+		private static string sIgniteLastSig = string.Empty;
+		private static int sIgnitePolls;
+		private static void IgniteTrace(object raw, string msg)
+		{
+			sIgnitePolls++;
+			string extra = raw != null ? " phase=" + Convert.ToString(Get<object>(sZombiePhase, raw, null)) + " health=" + GetHealth(raw) + " dead=" + IsDeadOrDying(raw) + " row=" + Get(sRow, raw, -1) + " x=" + Get(sPosX, raw, 0f) : string.Empty;
+			string sig = msg + extra;
+			if (sig == sIgniteLastSig && sIgnitePolls % 25 != 1) return;
+			sIgniteLastSig = sig;
+			SpellLogger.Warn("[ignite] poll#" + sIgnitePolls + " " + msg + extra);
 		}
 
 		// ===================== 绑定 / 召唤辅助 =====================
 
 		private static string BindingPersistId(string spellId) { return "magic_edition:normal_zombie:" + spellId; }
 
+		/// <summary>
+		/// 绑定法术的施法者：即使绑定目标已死亡（亡语触发时 SpellTarget.IsValid=false），Entities 仍返回原始目标，
+		/// 供 <see cref="OriginOf"/> 的 RawZombieOf 从死亡僵尸本体读出 mRow/mPosX 计算召唤位置。
+		/// 普通 EntityCaster 的 Entities 只产出 IsValid 的目标，目标一死就退化为空，导致 Targeting=None 法术（瞄点被 ValidateLocation 清空后）找不到行列。
+		/// </summary>
+		private sealed class BoundRawCaster : SpellCaster
+		{
+			public SpellTarget Target;
+			public override bool IsAlive { get { return this.Target.IsValid; } }
+			public override SpellTarget Entity { get { return this.Target; } }
+			public override SpellFaction Faction { get { return SpellFaction.Zombie; } }
+			public override IEnumerable<SpellTarget> Entities { get { yield return this.Target; } }
+		}
+
+		private static SpellCaster BoundCasterFactory(SpellBindingContext c)
+		{
+			if (c == null || c.Bound.Kind != SpellEntityKind.Zombie || c.Bound.Zombie.Zombie == null) return null;
+			return new BoundRawCaster { Target = c.Bound };
+		}
+
 		private static SpellBindingHandle BindSpell(ModZombieContext ctx, string spellId, SpellBindingTriggers triggers,
 			int intervalTicks = 0, Func<SpellBindingContext, bool> condition = null, int maxCasts = 0)
 		{
-			if (ctx == null || ctx.Board == null || ctx.Zombie == null) return null;
+			if (ctx == null) return null;
+			return BindSpell(ctx.Board, ctx.Zombie, spellId, triggers, intervalTicks, condition, maxCasts);
+		}
+
+		private static SpellBindingHandle BindSpell(object board, object zombie, string spellId, SpellBindingTriggers triggers,
+			int intervalTicks = 0, Func<SpellBindingContext, bool> condition = null, int maxCasts = 0)
+		{
+			if (board == null || zombie == null || ModWaveApi.IsNonGameplayZombie(zombie)) return null;
 			SpellDefinition def = MagicSpellCatalog.Get(spellId);
 			if (def == null) return null;
-			SpellTarget target = FindTarget(ctx.Board, ctx.Zombie);
+			SpellTarget target = FindTarget(board, zombie);
 			if (!target.IsValid) return null;
-			string persistId = BindingPersistId(spellId);
-			SpellBindingOptions opts = new SpellBindingOptions
+			// 行为可能在精英系统/其它 MOD 的事件回调上下文内触发；绑定归属必须固定为魔法版自身，避免按当前上下文误记为其它 MOD 导致持久化工厂冲突。
+			using (ModContext.Activate(new ModOwner(OwnerId, "magic_edition", typeof(MagicNormalZombieContent).Assembly)))
 			{
-				Triggers = triggers,
-				IntervalTicks = intervalTicks,
-				MaxCasts = maxCasts,
-				PersistId = persistId,
-				PersistAcrossSave = true,
-				BeforeCast = c => { sLastBindingTrigger = c != null ? c.Trigger : SpellBindingTriggers.None; }
-			};
-			if (condition != null) opts.Conditions.Add(condition);
-			SpellBindings.RegisterPersistFactory(persistId, rc => new SpellBindingOptions
-			{
-				Triggers = triggers,
-				IntervalTicks = intervalTicks,
-				MaxCasts = maxCasts,
-				PersistId = persistId,
-				PersistAcrossSave = true,
-				BeforeCast = c => { sLastBindingTrigger = c != null ? c.Trigger : SpellBindingTriggers.None; },
-				Conditions = condition != null ? new List<Func<SpellBindingContext, bool>> { condition } : new List<Func<SpellBindingContext, bool>>()
-			});
-			if ((triggers & SpellBindingTriggers.Death) != 0) return SpellBindings.BindOnDeath(ctx.Board, target, def, opts);
-			if ((triggers & SpellBindingTriggers.Interval) != 0) return SpellBindings.BindInterval(ctx.Board, target, def, Math.Max(1, intervalTicks), opts);
-			if ((triggers & SpellBindingTriggers.ConditionPoll) != 0) return SpellBindings.BindWhen(ctx.Board, target, def, condition, 10, opts);
-			return SpellBindings.Bind(ctx.Board, target, def, opts);
+				string persistId = BindingPersistId(spellId);
+				SpellBindingOptions opts = new SpellBindingOptions
+				{
+					Triggers = triggers,
+					IntervalTicks = intervalTicks,
+					MaxCasts = maxCasts,
+					PersistId = persistId,
+					ConditionIntervalTicks = 10,
+					PersistAcrossSave = true,
+					AimFactory = BuildBindingAim,
+					CasterFactory = BoundCasterFactory,
+					BeforeCast = c => { sLastBindingTrigger = c != null ? c.Trigger : SpellBindingTriggers.None; }
+				};
+				if (condition != null) opts.Conditions.Add(condition);
+				SpellBindings.RegisterPersistFactory(persistId, rc => new SpellBindingOptions
+				{
+					Triggers = triggers,
+					IntervalTicks = intervalTicks,
+					MaxCasts = maxCasts,
+					PersistId = persistId,
+					ConditionIntervalTicks = 10,
+					PersistAcrossSave = true,
+					AimFactory = BuildBindingAim,
+					CasterFactory = BoundCasterFactory,
+					BeforeCast = c => { sLastBindingTrigger = c != null ? c.Trigger : SpellBindingTriggers.None; },
+					Conditions = condition != null ? new List<Func<SpellBindingContext, bool>> { condition } : new List<Func<SpellBindingContext, bool>>()
+				});
+				if ((triggers & SpellBindingTriggers.Death) != 0) return SpellBindings.BindOnDeath(board, target, def, opts);
+				if ((triggers & SpellBindingTriggers.Interval) != 0) return SpellBindings.BindInterval(board, target, def, Math.Max(1, intervalTicks), opts);
+				if ((triggers & SpellBindingTriggers.ConditionPoll) != 0) return SpellBindings.BindWhen(board, target, def, condition, 10, opts);
+				return SpellBindings.Bind(board, target, def, opts);
+			}
 		}
 
 		private static SpellTarget FindTarget(object board, object rawZombie)
@@ -579,9 +815,10 @@ namespace MagicEdition.Gameplay
 			return default(SpellTarget);
 		}
 
+		/// <summary>取 SpellTarget 内部持有的原始僵尸引用（不要求 IsValid；亡语死亡后 IsValid=false 但仍需读取行列）。需要存活性判断的调用方自行检查 IsValid。</summary>
 		private static object FindRawZombie(SpellTarget target, object board)
 		{
-			if (target.IsValid && target.Kind == SpellEntityKind.Zombie && target.Zombie.Zombie != null) return target.Zombie.Zombie;
+			if (target.Kind == SpellEntityKind.Zombie && target.Zombie.Zombie != null) return target.Zombie.Zombie;
 			return null;
 		}
 
@@ -602,70 +839,344 @@ namespace MagicEdition.Gameplay
 			return null;
 		}
 
-		private struct ZombieOrigin
+		public struct ZombieOrigin
 		{
 			public int Row;
 			public int Col;
 			public float Health;
 			public int MaxHealth;
+			/// <summary>召唤落点（设计像素）：取重动画可见贴图的脚底 Bottom/CenterX（死亡时取最后存活帧缓存），不是实体 mPosX/mPosY。</summary>
+			public float FootX;
+			public float FootY;
+			public bool HasFoot;
 			public bool Valid;
 		}
 
-		private static ZombieOrigin OriginOf(SpellContext ctx)
+		/// <summary>
+		/// 绑定瞄点工厂：即使僵尸已死亡（SpellTarget.IsValid=false、caster 退化为 NullCaster），
+		/// 也从 Bound 里持有的原始僵尸对象取「动画脚底位置」换算行列；无动画时（无头自检/刚生成）才回退 mRow/mPosX。
+		/// </summary>
+		public static SpellAimPoint BuildBindingAim(SpellBindingContext c)
 		{
-			ZombieOrigin o = new ZombieOrigin { Row = ctx != null && ctx.Cast != null && ctx.Cast.Aim.Valid ? ctx.Cast.Aim.Row : -1, Col = -1 };
-			object raw = RawZombieOf(ctx);
-			if (raw == null) return o;
+			if (c == null) return SpellAimPoint.None;
+			sLastBindingTrigger = c.Trigger;
+			object raw = FindRawZombie(c.Bound, c.BoardObject);
+			if (raw == null) return SpellAimPoint.None;
 			try
 			{
-				FieldInfo rowF = sZombieT.GetField("mRow", BindingFlags.Public | BindingFlags.Instance);
-				FieldInfo xF = sZombieT.GetField("mPosX", BindingFlags.Public | BindingFlags.Instance);
-				if (rowF != null) o.Row = Convert.ToInt32(rowF.GetValue(raw));
-				float x = xF != null ? Convert.ToSingle(xF.GetValue(raw)) : 0f;
-				o.Health = GetHealth(raw);
-				o.MaxHealth = GetMaxHealth(raw);
-				o.Valid = o.Row >= 0;
-				object board = ctx.TheBoard;
-				o.Col = ModNativeWorldApi.DesignPixelToGridX(board, x, 0f);
-				if (o.Col < 0) o.Col = 0;
+				int rows = Math.Max(1, ModNativeWorldApi.GetGridRows(c.BoardObject));
+				int cols = Math.Max(1, ModNativeWorldApi.GetGridColumns(c.BoardObject));
+				int row, col;
+				float footX, footY;
+				if (TryGetAnimationFootDesign(c.BoardObject, raw, out footX, out footY))
+				{
+					row = ModNativeWorldApi.DesignPixelToGridY(c.BoardObject, footX, footY);
+					col = ModNativeWorldApi.DesignPixelToGridX(c.BoardObject, footX, footY);
+				}
+				else
+				{
+					row = Get(sRow, raw, -1);
+					float x = Get(sPosX, raw, 0f);
+					col = ModNativeWorldApi.DesignPixelToGridX(c.BoardObject, x, 0f);
+				}
+				if (row < 0) row = 0;
+				if (row >= rows) row = rows - 1;
+				if (col < 0) col = 0;
+				if (col >= cols) col = cols - 1;
+				return SpellAimPoint.FromCell(row, col, 0f, 0f);
 			}
-			catch { o.Valid = o.Row >= 0; }
+			catch { return SpellAimPoint.None; }
+		}
+
+		public static ZombieOrigin OriginOf(SpellContext ctx)
+		{
+			ZombieOrigin o = new ZombieOrigin { Row = -1, Col = -1 };
+			// 注意 SpellAimPoint.None 的 Row/Col 默认是 0 而非 -1：只有 Aim.Valid 时才采用瞄点行列，避免误落到 (0,0)=1行1列。
+			if (ctx != null && ctx.Cast != null && ctx.Cast.Aim.Valid)
+			{
+				if (ctx.Cast.Aim.Row >= 0) o.Row = ctx.Cast.Aim.Row;
+				if (ctx.Cast.Aim.Col >= 0) o.Col = ctx.Cast.Aim.Col;
+			}
+			object raw = RawZombieOf(ctx);
+			if (raw != null)
+			{
+				try
+				{
+					o.Health = GetHealth(raw);
+					o.MaxHealth = GetMaxHealth(raw);
+					object board = ctx.TheBoard;
+					float footX, footY;
+					if (TryGetAnimationFootDesign(board, raw, out footX, out footY))
+					{
+						// 新口径：召唤落点只取动画脚底位置（Bottom/CenterX），由该设计坐标决定行列，不读 mPosX/mPosY/mRow。
+						o.FootX = footX; o.FootY = footY; o.HasFoot = true;
+						int rows = Math.Max(1, ModNativeWorldApi.GetGridRows(board));
+						int cols = Math.Max(1, ModNativeWorldApi.GetGridColumns(board));
+						int r = ModNativeWorldApi.DesignPixelToGridY(board, footX, footY);
+						int c = ModNativeWorldApi.DesignPixelToGridX(board, footX, footY);
+						if (r < 0) r = 0;
+						if (r >= rows) r = rows - 1;
+						if (c < 0)
+						{
+							// 脚在草坪左侧外落第 0 列；在右侧草坪外（如僵尸行进右边缘）落最右列，而不是掉到第 0 列。
+							c = footX >= ModNativeWorldApi.GridToDesignX(board, cols - 1, r) ? cols - 1 : 0;
+						}
+						if (c >= cols) c = cols - 1;
+						o.Row = r; o.Col = c;
+					}
+					else
+					{
+						// 无重动画环境（无头自检/极少数刚生成的占位僵尸）才回退实体坐标，保证不会丢到 (0,0)。
+						int r = Get(sRow, raw, o.Row);
+						float x = Get(sPosX, raw, 0f);
+						if (r >= 0) o.Row = r;
+						int c = ModNativeWorldApi.DesignPixelToGridX(board, x, 0f);
+						if (c < 0)
+						{
+							int cols = Math.Max(1, ModNativeWorldApi.GetGridColumns(board));
+							c = x >= ModNativeWorldApi.GridToDesignX(board, cols - 1, 0) ? cols - 1 : 0;
+						}
+						o.Col = c;
+					}
+				}
+				catch { }
+			}
+			if (o.Row < 0 || o.Col < 0)
+			{
+				// 既无存活 caster 可取行列，又无有效瞄点：判定 origin 无效，调用方取消召唤，绝不兜底到 (0,0)。
+				o.Valid = false;
+				return o;
+			}
+			o.Valid = true;
 			return o;
 		}
 
-		private static string PickEliteSummonId()
+		/// <summary>召唤僵尸原型：按目标格位生成，设定血量后统一走原版墓碑/地面出土动画（RiseFromGrave）。</summary>
+		public static object SummonAt(SpellContext ctx, string archetypeId, ZombieOrigin origin, bool followHealthPercent, float percent,
+			ModZombieElitePolicy elitePolicy = ModZombieElitePolicy.MayBeElite)
 		{
-			int roll = new Random().Next(3);
-			if (roll == 0) return Elite1Id;
-			if (roll == 1) return Elite2Id;
-			return SummonedNormalId;
-		}
-
-		private static object SummonAt(SpellContext ctx, string archetypeId, ZombieOrigin origin, bool followHealthPercent, float percent)
-		{
-			if (ctx == null || ctx.TheBoard == null) return null;
+			if (ctx == null || ctx.TheBoard == null || !origin.Valid) return null;
 			int arch = ModContentRegistry.GetZombieArchetypeId(archetypeId);
 			if (arch <= 0) return null;
-			int row = origin.Row >= 0 ? origin.Row : 0;
-			int col = origin.Col >= 0 ? origin.Col : 0;
-			int px = ModNativeWorldApi.GridToDesignX(ctx.TheBoard, col, row);
-			object z = ModContentRegistry.SpawnZombieAt(ctx.TheBoard, row, px, arch);
+			return SummonResolved(ctx, origin, followHealthPercent, percent, delegate(int row, int px)
+			{
+				return ModContentRegistry.SpawnZombieAt(ctx.TheBoard, row, px, arch, elitePolicy);
+			});
+		}
+
+		/// <summary>直接召唤原版僵尸（不套自定义原型），可指定必为精英/可能精英/必为非精英策略。</summary>
+		public static object SummonVanillaAt(SpellContext ctx, int zombieType, ZombieOrigin origin, bool followHealthPercent, float percent,
+			ModZombieElitePolicy elitePolicy = ModZombieElitePolicy.MayBeElite)
+		{
+			if (ctx == null || ctx.TheBoard == null || !origin.Valid) return null;
+			if (zombieType < (int)ZombieType.ZOMBIE_NORMAL || zombieType >= (int)ZombieType.NUM_ZOMBIE_TYPES) return null;
+			return SummonResolved(ctx, origin, followHealthPercent, percent, delegate(int row, int px)
+			{
+				return ModContentRegistry.SpawnVanillaZombieAt(ctx.TheBoard, row, px, zombieType, elitePolicy);
+			});
+		}
+
+		/// <summary>直接召唤原版僵尸并使用扩展召唤选项（自定义精英库/权重/精英概率），命中精英时宿主在广播事件前套用原型。</summary>
+		public static object SummonVanillaAt(SpellContext ctx, int zombieType, ZombieOrigin origin, bool followHealthPercent, float percent,
+			ModVanillaZombieSpawnOptions options)
+		{
+			if (ctx == null || ctx.TheBoard == null || !origin.Valid || options == null) return null;
+			if (zombieType < (int)ZombieType.ZOMBIE_NORMAL || zombieType >= (int)ZombieType.NUM_ZOMBIE_TYPES) return null;
+			return SummonResolved(ctx, origin, followHealthPercent, percent, delegate(int row, int px)
+			{
+				return ModContentRegistry.SpawnVanillaZombieAt(ctx.TheBoard, row, px, zombieType, options);
+			});
+		}
+
+		private static object SummonResolved(SpellContext ctx, ZombieOrigin origin, bool followHealthPercent, float percent, Func<int, int, object> spawn)
+		{
+			int rows = Math.Max(1, ModNativeWorldApi.GetGridRows(ctx.TheBoard));
+			int cols = Math.Max(1, ModNativeWorldApi.GetGridColumns(ctx.TheBoard));
+			int row = Math.Max(0, Math.Min(rows - 1, origin.Row >= 0 ? origin.Row : 0));
+			int col = Math.Max(0, Math.Min(cols - 1, origin.Col >= 0 ? origin.Col : 0));
+			// 召唤落点：优先直接用动画脚底的设计像素坐标（而不是实体 mPosX 对应的格位左缘）。
+			int px = origin.HasFoot ? (int)Math.Round(origin.FootX) : ModNativeWorldApi.GridToDesignX(ctx.TheBoard, col, row);
+			object z = spawn != null ? spawn(row, px) : null;
 			if (z == null) return null;
-			if (followHealthPercent && origin.MaxHealth > 0)
+			if (followHealthPercent && percent > 0f && origin.MaxHealth > 0)
 			{
 				int max = Math.Max(1, (int)Math.Round(origin.MaxHealth * percent));
 				int hp = Math.Max(1, Math.Min(max, (int)Math.Round(origin.Health * percent)));
 				SetHealth(z, hp, max);
 			}
+			TryRiseFromGrave(z, col, row);
+			// 原版 RiseFromGrave 会把 mPosX 重置为格位左缘-25；若召唤源有动画脚底落点，再按新僵尸自身重动画脚底校准锚点，
+			// 使其双脚正好落在源僵尸动画脚底的设计坐标（同一 X），而不是停在实体格位坐标。
+			if (origin.HasFoot) AlignSummonedFootX(z, ctx.TheBoard, origin.FootX);
 			return z;
 		}
 
-		private static void RiseFromGrave(object zombie, SpellContext ctx, ZombieOrigin origin)
+		/// <summary>把刚召唤的僵尸水平平移到其重动画脚底 CenterX 与目标脚底设计 X 对齐（按新僵尸自身动画包围盒测量偏移）。</summary>
+		private static void AlignSummonedFootX(object zombie, object board, float targetFootDesignX)
 		{
-			if (zombie == null || ctx == null) return;
-			int col = origin.Col >= 0 ? origin.Col : 0;
-			int row = origin.Row >= 0 ? origin.Row : 0;
+			if (zombie == null || board == null) return;
+			float curFootX, curFootY;
+			if (!TryGetCurrentAnimationFootDesign(board, zombie, out curFootX, out curFootY)) return;
+			float delta = targetFootDesignX - curFootX;
+			if (float.IsNaN(delta) || float.IsInfinity(delta)) return;
+			float newPosX = Get(sPosX, zombie, 0f) + delta;
+			newPosX = Math.Max(-200f, Math.Min(1200f, newPosX));
+			Set(sPosX, zombie, newPosX);
+			Set(sPixelX, zombie, (int)newPosX);
+		}
+
+		/// <summary>调用原版 Zombie.RiseFromGrave 并验证已进入 PHASE_RISING_FROM_GRAVE（返回 true）。</summary>
+		public static bool TryRiseFromGrave(object zombie, int col, int row)
+		{
+			if (zombie == null || sRiseFromGrave == null) return false;
+			try { if (!Equals(Get<object>(sZombiePhase, zombie, null), sPhaseNormal)) Set(sZombiePhase, zombie, sPhaseNormal); } catch { }
 			Invoke(zombie, sRiseFromGrave, col, row);
+			return IsRisingFromGrave(zombie);
+		}
+
+		public static bool IsRisingFromGrave(object zombie)
+		{
+			if (zombie == null) return false;
+			return Equals(Get<object>(sZombiePhase, zombie, null), sPhaseRisingFromGrave);
+		}
+
+		public static int GetRiseRemainingTicks(object zombie)
+		{
+			return Get(sPhaseCounter, zombie, 0);
+		}
+
+		// ===================== 植物着火特效（纯内容侧世界绘制） =====================
+
+		/// <summary>单个着火植物的位置/尺寸描述（逻辑虚拟屏 800x480 坐标），供绘制与无头自检复用。</summary>
+		public sealed class BurnPlantFxView
+		{
+			public object Plant;
+			public int Row;
+			public float CenterX;
+			public float BaseY;
+			public float FlameWidth;
+			public float FlameHeight;
+			public int RemainingTicks;
+		}
+
+		/// <summary>收集当前棋盘所有带「着火」状态的存活植物的特效锚点（不执行绘制调用，可在无头自检中直接断言）。</summary>
+		public static List<BurnPlantFxView> GetBurningPlantFx(object board)
+		{
+			List<BurnPlantFxView> result = new List<BurnPlantFxView>();
+			if (board == null) return result;
+			ModPlantView[] plants;
+			try { plants = ModSceneApi.GetPlants(board, false); } catch { return result; }
+			float s = 0.8f;
+			try { float sc = ModNativeWorldApi.DesignPixelScale; if (sc > 0f) s = sc; } catch { }
+
+			foreach (ModPlantView pv in plants)
+			{
+				object raw = pv.Plant;
+				if (raw == null || !ModStatusRegistry.HasStatus(raw, BurnStatusId)) continue;
+				ModVisualBounds b = default(ModVisualBounds);
+				try { b = ModVisualBoundsApi.GetEntityBounds(board, raw); } catch { }
+				float cx, by, w, h;
+				if (b.IsValid && b.Width >= 4f && b.Height >= 4f)
+				{
+					cx = b.CenterX;
+					by = b.Bottom - b.Height * 0.12f;
+					w = Math.Max(16f, Math.Min(46f, b.Width * 0.72f));
+					h = Math.Max(24f, Math.Min(62f, b.Height * 0.78f));
+				}
+				else
+				{
+					float px = 0f, py = 0f;
+					try
+					{
+						FieldInfo mx = raw.GetType().GetField("mX", BindingFlags.Public | BindingFlags.Instance);
+						FieldInfo my = raw.GetType().GetField("mY", BindingFlags.Public | BindingFlags.Instance);
+						if (mx != null) px = Convert.ToSingle(mx.GetValue(raw));
+						if (my != null) py = Convert.ToSingle(my.GetValue(raw));
+					}
+					catch { }
+					cx = ModNativeWorldApi.DesignToScreenX(board, px + 25f * s);
+					by = ModNativeWorldApi.DesignToScreenY(board, py + 45f * s);
+					w = 28f * s;
+					h = 44f * s;
+				}
+				result.Add(new BurnPlantFxView
+				{
+					Plant = raw, Row = pv.Row, CenterX = cx, BaseY = by,
+					FlameWidth = w, FlameHeight = h,
+					RemainingTicks = ModStatusRegistry.GetStatusRemainingTicks(raw, BurnStatusId)
+				});
+			}
+			return result;
+		}
+
+		/// <summary>火苗多边形（7 顶点泪滴形：底部宽、顶部尖且随时间左右摆动），返回 [x0,y0, ...] 顶点序列。</summary>
+		public static int[] BuildFlameTonguePolygon(int baseX, int baseY, float width, float height, float sway)
+		{
+			int hw = Math.Max(2, (int)Math.Round(width * 0.5f));
+			int h = Math.Max(6, (int)Math.Round(height));
+			int tipX = baseX + (int)Math.Round(sway);
+			return new int[]
+			{
+				baseX - hw, baseY,
+				baseX - hw - 1, baseY - h * 2 / 5,
+				baseX - hw * 2 / 3, baseY - h * 7 / 10,
+				tipX, baseY - h,
+				baseX + hw * 2 / 3, baseY - h * 65 / 100,
+				baseX + hw + 1, baseY - h * 2 / 5,
+				baseX + hw, baseY
+			};
+		}
+
+		private static void DrawBurnWorldCallback(ModDrawContext dc)
+		{
+			try
+			{
+				object board = dc != null && dc.Board != null ? dc.Board : ModSceneQuery.CurrentBoard();
+				if (board == null) return;
+				int tick = SpellSystem.GetCurrentTick(board);
+				List<BurnPlantFxView> list = GetBurningPlantFx(board);
+				if (list.Count > 0 && sBurnDrawLogCount++ % 50 == 0) SpellLogger.Warn("[ignite] draw burning plants=" + list.Count + " firstCenter=" + list[0].CenterX.ToString("0.0") + " baseY=" + list[0].BaseY.ToString("0.0") + " w=" + list[0].FlameWidth.ToString("0.0") + " h=" + list[0].FlameHeight.ToString("0.0"));
+				if (list.Count == 0) return;
+				foreach (BurnPlantFxView fx in list) DrawBurnFlame(fx, tick);
+			}
+			catch (Exception ex) { SpellLogger.Warn("[ignite] burn fx draw exception: " + ex.Message); }
+		}
+		private static int sBurnDrawLogCount;
+
+		private static void DrawBurnFlame(BurnPlantFxView fx, int tick)
+		{
+			int cx = (int)Math.Round(fx.CenterX), by = (int)Math.Round(fx.BaseY);
+			int seed = RuntimeHelpers.GetHashCode(fx.Plant);
+			// 底部暖光晕（半透明外圈 + 内圈）
+			int glowR = Math.Max(10, (int)Math.Round(fx.FlameWidth * 0.85f));
+			ModUIPaint.Circle(cx, by - glowR / 3, glowR, new SexyColor(255, 90, 20, 36));
+			ModUIPaint.Circle(cx, by - glowR / 4, glowR * 2 / 3, new SexyColor(255, 150, 35, 52));
+
+			// 三簇火苗（左/中/右），各自外焰橙红、中焰亮橙、内焰金黄
+			for (int t = -1; t <= 1; t++)
+			{
+				float phase = (tick * 0.22f) + seed * 0.37f + t * 1.9f;
+				float sway = (float)Math.Sin(phase) * (t == 0 ? 4.5f : 3.2f);
+				float flicker = 0.88f + 0.22f * (float)Math.Sin(phase * 1.7f + 0.6f);
+				int offsetX = (int)Math.Round(t * fx.FlameWidth * 0.28f);
+				float w = fx.FlameWidth * (t == 0 ? 0.62f : 0.46f);
+				float h = fx.FlameHeight * (t == 0 ? 1f : 0.76f) * flicker;
+
+				ModUIPolygon.Fill(BuildFlameTonguePolygon(cx + offsetX, by, w, h, sway), new SexyColor(232, 62, 18, 225));
+				ModUIPolygon.Fill(BuildFlameTonguePolygon(cx + offsetX, by - 1, w * 0.68f, h * 0.74f, sway * 0.8f), new SexyColor(255, 146, 32, 235));
+				ModUIPolygon.Fill(BuildFlameTonguePolygon(cx + offsetX, by - 2, w * 0.38f, h * 0.46f, sway * 0.5f), new SexyColor(255, 230, 110, 245));
+			}
+
+			// 上飘火星（每 40 ticks 一个上升循环，向上偏移并淡出）
+			for (int e = 0; e < 4; e++)
+			{
+				int cycle = ((tick + (e * 11 + seed % 7)) % 40 + 40) % 40;
+				float p = cycle / 40f; // 0..1
+				float ex = fx.CenterX + (float)Math.Sin(cycle * 0.25f + e * 2.1f) * (fx.FlameWidth * 0.45f) + (e - 1.5f) * 4f;
+				float ey = fx.BaseY - fx.FlameHeight * 0.35f - p * (fx.FlameHeight * 1.05f);
+				byte alpha = (byte)Math.Max(0, (int)Math.Round(230 * (1f - p)));
+				if (alpha > 20) ModUIPaint.Circle((int)Math.Round(ex), (int)Math.Round(ey), p < 0.5f ? 2 : 1, new SexyColor(255, 195, 70, alpha));
+			}
 		}
 
 		private static void TryPlayIdle(object zombie)
@@ -704,7 +1215,8 @@ namespace MagicEdition.Gameplay
 			public override bool CanAfford(object theBoard, SpellCast theCast)
 			{
 				SpellTarget t = Caster(theCast);
-				if (!t.IsValid || !t.CanDamage) return false;
+				// 亡语触发时施法者已死亡（或 Bound 已失效），不再因 10% 当前血量付不起而阻断亡语召唤
+				if (!t.IsValid || !t.CanDamage || t.Health <= 0) return true;
 				int cost = Cost(theCast, t);
 				return cost <= 0 || t.Health > cost;
 			}
@@ -713,6 +1225,11 @@ namespace MagicEdition.Gameplay
 			{
 				if (!CanAfford(theBoard, theCast)) return false;
 				SpellTarget t = Caster(theCast);
+				if (!t.IsValid || !t.CanDamage || t.Health <= 0)
+				{
+					theCast.Variables["cost.health.paid"] = 0;
+					return true;
+				}
 				int cost = Cost(theCast, t);
 				if (cost <= 0) return true;
 				int before = t.Health;

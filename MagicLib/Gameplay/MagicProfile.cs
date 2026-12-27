@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text;
+using Lawn.Modding;
 using MagicEdition.Spells;
 using Newtonsoft.Json;
 
@@ -51,33 +53,130 @@ namespace MagicEdition.Gameplay
 		public bool IsEquipped(SpellDefinition def) { return this.IsInLoadout(def); }
 	}
 
-	/// <summary>进度存档读写：%MyDocuments%/userdata/magic_edition_profile.json（失败回退执行目录）；原子写、坏档安全降级、容量限制。</summary>
+	/// <summary>进度存档读写：按原版玩家档案 Id 分文件保存在 %MyDocuments%/userdata/magic_edition_profile_&lt;playerId&gt;.json（失败回退执行目录）；原子写、坏档安全降级、容量限制。</summary>
 	public static class MagicProfileStore
 	{
+		private const string LegacyFileName = "magic_edition_profile.json";
+		private const string ProfileFilePrefix = "magic_edition_profile_";
 		private static readonly object sGate = new object();
 		private static MagicProfile sCurrent;
+		private static string sLoadedPath = string.Empty;
+		private static string sLoadedPlayerKey = string.Empty;
+		private static string sDirectoryOverride = string.Empty;
+		private static string sPlayerKeyOverride = string.Empty;
 		public static string OverridePath = string.Empty;
 		public const int MaxBattleSpells = 6;
 		public const int MaxProfileBytes = 256 * 1024;
 		private static readonly string[] PreferredDefault = { "magic_edition:fireball", "magic_edition:poison_mist", "magic_edition:ice_wall", "magic_edition:frost_nova", "magic_edition:sun_rain", "magic_edition:blood_sacrifice" };
 
-		private static string DefaultPath()
+		private static string BaseDirectory()
 		{
-			if (!string.IsNullOrEmpty(OverridePath)) return OverridePath;
+			if (!string.IsNullOrEmpty(sDirectoryOverride)) return sDirectoryOverride;
 			try
 			{
 				string docs = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
-				if (!string.IsNullOrEmpty(docs)) return Path.Combine(docs, "userdata", "magic_edition_profile.json");
+				if (!string.IsNullOrEmpty(docs)) return Path.Combine(docs, "userdata");
 			}
 			catch { }
-			return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "userdata", "magic_edition_profile.json");
+			return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "userdata");
 		}
-		public static string PathInUse { get { return DefaultPath(); } }
-		public static MagicProfile Current { get { lock (sGate) { if (sCurrent == null) sCurrent = LoadCore(); return sCurrent; } } }
+
+		private static string SanitizePlayerKey(string theRaw)
+		{
+			if (string.IsNullOrWhiteSpace(theRaw)) return "default";
+			StringBuilder sb = new StringBuilder(48);
+			string raw = theRaw.Trim();
+			for (int i = 0; i < raw.Length && sb.Length < 48; i++)
+			{
+				char c = raw[i];
+				if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-') sb.Append(c);
+				else sb.Append('_');
+			}
+			return sb.Length > 0 ? sb.ToString() : "default";
+		}
+
+		private static string ResolvePlayerKey()
+		{
+			if (!string.IsNullOrEmpty(sPlayerKeyOverride)) return SanitizePlayerKey(sPlayerKeyOverride);
+			try { return SanitizePlayerKey(ModContext.GetActivePlayerId()); }
+			catch { return "default"; }
+		}
+
+		private static string ProfilePathForKey(string thePlayerKey)
+		{
+			return Path.Combine(BaseDirectory(), ProfileFilePrefix + SanitizePlayerKey(thePlayerKey) + ".json");
+		}
+
+		private static string DefaultPath()
+		{
+			if (!string.IsNullOrEmpty(OverridePath)) return OverridePath;
+			return ProfilePathForKey(ResolvePlayerKey());
+		}
+
+		public static string PathInUse { get { lock (sGate) { return DefaultPath(); } } }
+		public static MagicProfile Current { get { lock (sGate) { return EnsureCurrentLocked(); } } }
+
+		private static MagicProfile EnsureCurrentLocked()
+		{
+			string key = ResolvePlayerKey();
+			string path = !string.IsNullOrEmpty(OverridePath) ? OverridePath : ProfilePathForKey(key);
+			string loadedKey = !string.IsNullOrEmpty(OverridePath) ? string.Empty : key;
+			if (sCurrent == null)
+			{
+				sLoadedPath = path;
+				sLoadedPlayerKey = loadedKey;
+				sCurrent = LoadCore(path, loadedKey);
+				return sCurrent;
+			}
+			if (!string.Equals(sLoadedPath, path, StringComparison.OrdinalIgnoreCase))
+			{
+				// 切换原版玩家档案前先把旧档案尚未落盘的进度写回旧文件，再载入新档案。
+				if (!string.IsNullOrEmpty(sLoadedPath) && !string.IsNullOrEmpty(sLoadedPlayerKey) && !string.Equals(sLoadedPlayerKey, "default", StringComparison.OrdinalIgnoreCase))
+					SaveToPathLocked(sLoadedPath, sCurrent);
+				sLoadedPath = path;
+				sLoadedPlayerKey = loadedKey;
+				sCurrent = LoadCore(path, loadedKey);
+			}
+			return sCurrent;
+		}
+
+		/// <summary>原版切换/退出当前玩家档案时主动同步：先把旧档案进度写回旧文件，再载入新档案。测试隔离模式不介入。</summary>
+		public static void SyncToActiveProfile()
+		{
+			lock (sGate)
+			{
+				if (!string.IsNullOrEmpty(OverridePath) || !string.IsNullOrEmpty(sDirectoryOverride) || !string.IsNullOrEmpty(sPlayerKeyOverride)) return;
+				EnsureCurrentLocked();
+			}
+		}
 
 		public static MagicProfile Reload(string overridePath = null)
 		{
-			lock (sGate) { if (overridePath != null) OverridePath = overridePath; sCurrent = LoadCore(); return sCurrent; }
+			lock (sGate)
+			{
+				if (overridePath != null)
+				{
+					OverridePath = overridePath;
+					sDirectoryOverride = string.Empty;
+					sPlayerKeyOverride = string.Empty;
+					sLoadedPath = overridePath;
+					sLoadedPlayerKey = string.Empty;
+					sCurrent = LoadCore(overridePath, string.Empty);
+					return sCurrent;
+				}
+				sCurrent = null;
+				sLoadedPath = string.Empty;
+				sLoadedPlayerKey = string.Empty;
+				if (!string.IsNullOrEmpty(OverridePath)) return EnsureCurrentLocked();
+				// 启动时原版玩家档案尚未载入（active id 为 default），先载入 default 文件；原版档案就绪后首次访问 Current 会自动切到对应档案。
+				string key = ResolvePlayerKey();
+				if (!string.Equals(key, "default", StringComparison.OrdinalIgnoreCase)) return EnsureCurrentLocked();
+				string defaultPath = ProfilePathForKey(key);
+				sLoadedPath = defaultPath;
+				sLoadedPlayerKey = key;
+				sCurrent = LoadCore(defaultPath, key);
+				return sCurrent;
+			}
 		}
 		/// <summary>测试用：独立文件路径，不触碰玩家真实进度。</summary>
 		public static MagicProfile UsePathForTests(string path)
@@ -85,16 +184,76 @@ namespace MagicEdition.Gameplay
 			lock (sGate)
 			{
 				OverridePath = path;
+				sDirectoryOverride = string.Empty;
+				sPlayerKeyOverride = string.Empty;
 				try { if (File.Exists(path)) File.Delete(path); } catch { }
+				sLoadedPath = path;
+				sLoadedPlayerKey = string.Empty;
 				sCurrent = CreateDefault();
 				return sCurrent;
 			}
 		}
-		public static void ResetForTests() { lock (sGate) { sCurrent = null; OverridePath = string.Empty; } }
-
-		private static MagicProfile LoadCore()
+		/// <summary>测试用：临时档案目录 + 指定原版玩家档案 Id，用于验证按档案分存与切换。</summary>
+		public static void UseProfileDirectoryForTests(string directory, string playerId)
 		{
-			string path = DefaultPath();
+			lock (sGate)
+			{
+				OverridePath = string.Empty;
+				sDirectoryOverride = directory ?? string.Empty;
+				sPlayerKeyOverride = SanitizePlayerKey(playerId);
+				sLoadedPath = string.Empty;
+				sLoadedPlayerKey = string.Empty;
+				sCurrent = null;
+			}
+		}
+		/// <summary>测试用：模拟原版切换玩家档案，下次访问 Current 时自动切换存储文件。</summary>
+		public static void SwitchPlayerForTests(string playerId)
+		{
+			lock (sGate) { sPlayerKeyOverride = SanitizePlayerKey(playerId); }
+		}
+		public static void ResetForTests()
+		{
+			lock (sGate)
+			{
+				sCurrent = null;
+				sLoadedPath = string.Empty;
+				sLoadedPlayerKey = string.Empty;
+				sDirectoryOverride = string.Empty;
+				sPlayerKeyOverride = string.Empty;
+				OverridePath = string.Empty;
+			}
+		}
+		/// <summary>原版档案被删除时同步清理对应魔法版进度文件；若删除的是当前已载入档案，同时丢弃内存态避免切换时回写。</summary>
+		public static bool DeleteProfileForPlayerId(string thePlayerId)
+		{
+			lock (sGate)
+			{
+				string key = SanitizePlayerKey(thePlayerId);
+				if (string.IsNullOrEmpty(key) || string.Equals(key, "default", StringComparison.OrdinalIgnoreCase)) return false;
+				string path = ProfilePathForKey(key);
+				bool wasLoaded = string.Equals(sLoadedPlayerKey, key, StringComparison.OrdinalIgnoreCase)
+					|| (!string.IsNullOrEmpty(sLoadedPath) && string.Equals(Path.GetFullPath(sLoadedPath), Path.GetFullPath(path), StringComparison.OrdinalIgnoreCase));
+				if (wasLoaded)
+				{
+					sCurrent = null;
+					sLoadedPath = string.Empty;
+					sLoadedPlayerKey = string.Empty;
+				}
+				try
+				{
+					bool deleted = false;
+					if (File.Exists(path)) { File.Delete(path); deleted = true; }
+					if (File.Exists(path + ".tmp")) { File.Delete(path + ".tmp"); deleted = true; }
+					return deleted;
+				}
+				catch (Exception ex) { SpellLogger.Warn("profile delete failed: " + ex.Message); return false; }
+			}
+		}
+
+		private static MagicProfile LoadCore(string path, string playerKey)
+		{
+			if (!File.Exists(path) && !string.IsNullOrEmpty(playerKey) && !string.Equals(playerKey, "default", StringComparison.OrdinalIgnoreCase))
+				TryMigrateLegacyProfile(path, playerKey);
 			try
 			{
 				if (File.Exists(path))
@@ -109,6 +268,31 @@ namespace MagicEdition.Gameplay
 			}
 			catch (Exception ex) { SpellLogger.Warn("profile load failed, using defaults: " + ex.Message); }
 			return CreateDefault();
+		}
+
+		private static void TryMigrateLegacyProfile(string targetPath, string playerKey)
+		{
+			if (string.IsNullOrEmpty(targetPath) || string.IsNullOrEmpty(playerKey) || string.Equals(playerKey, "default", StringComparison.OrdinalIgnoreCase)) return;
+			string dir = Path.GetDirectoryName(targetPath);
+			if (string.IsNullOrEmpty(dir)) return;
+			string legacyPath = Path.Combine(dir, LegacyFileName);
+			string markerPath = legacyPath + ".migrated";
+			try
+			{
+				if (string.Equals(Path.GetFullPath(legacyPath), Path.GetFullPath(targetPath), StringComparison.OrdinalIgnoreCase)) return;
+				if (File.Exists(markerPath) || !File.Exists(legacyPath) || File.Exists(targetPath)) return;
+				FileInfo fi = new FileInfo(legacyPath);
+				if (fi.Length <= 0 || fi.Length > MaxProfileBytes) return;
+				MagicProfile legacy = JsonConvert.DeserializeObject<MagicProfile>(File.ReadAllText(legacyPath));
+				if (legacy == null) return;
+				Normalize(legacy);
+				if (!SaveToPathLocked(targetPath, legacy)) return;
+				// 旧全局档案只迁移给首个实际载入的玩家档案，并保留 .migrated 备份，避免其它档案重复继承。
+				try { File.Move(legacyPath, markerPath); }
+				catch { try { File.WriteAllText(markerPath, "migrated to " + Path.GetFileName(targetPath), new UTF8Encoding(false)); } catch { } }
+				SpellLogger.Info("magic profile migrated from legacy global file to " + Path.GetFileName(targetPath));
+			}
+			catch (Exception ex) { SpellLogger.Warn("legacy profile migration failed: " + ex.Message); }
 		}
 
 		private static MagicProfile CreateDefault()
@@ -184,24 +368,30 @@ namespace MagicEdition.Gameplay
 			lock (sGate)
 			{
 				if (sCurrent == null) return false;
-				try
-				{
-					Normalize(sCurrent);
-					string path = DefaultPath();
-					string dir = Path.GetDirectoryName(path); if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
-					string json = JsonConvert.SerializeObject(sCurrent, Formatting.Indented);
-					if (System.Text.Encoding.UTF8.GetByteCount(json) > MaxProfileBytes) { SpellLogger.Warn("profile too large, save skipped"); return false; }
-					string tmp = path + ".tmp";
-					File.WriteAllText(tmp, json, new System.Text.UTF8Encoding(false));
-					if (File.Exists(path)) File.Replace(tmp, path, null); else File.Move(tmp, path);
-					return true;
-				}
-				catch (Exception ex)
-				{
-					try { string path = DefaultPath(); string tmp = path + ".tmp"; if (File.Exists(tmp)) { File.Copy(tmp, path, true); File.Delete(tmp); return true; } } catch { }
-					SpellLogger.Warn("profile save failed: " + ex.Message);
-					return false;
-				}
+				string path = !string.IsNullOrEmpty(sLoadedPath) ? sLoadedPath : DefaultPath();
+				return SaveToPathLocked(path, sCurrent);
+			}
+		}
+
+		private static bool SaveToPathLocked(string path, MagicProfile profile)
+		{
+			if (profile == null || string.IsNullOrEmpty(path)) return false;
+			try
+			{
+				Normalize(profile);
+				string dir = Path.GetDirectoryName(path); if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+				string json = JsonConvert.SerializeObject(profile, Formatting.Indented);
+				if (System.Text.Encoding.UTF8.GetByteCount(json) > MaxProfileBytes) { SpellLogger.Warn("profile too large, save skipped"); return false; }
+				string tmp = path + ".tmp";
+				File.WriteAllText(tmp, json, new UTF8Encoding(false));
+				if (File.Exists(path)) File.Replace(tmp, path, null); else File.Move(tmp, path);
+				return true;
+			}
+			catch (Exception ex)
+			{
+				try { string tmp = path + ".tmp"; if (File.Exists(tmp)) { File.Copy(tmp, path, true); File.Delete(tmp); return true; } } catch { }
+				SpellLogger.Warn("profile save failed: " + ex.Message);
+				return false;
 			}
 		}
 

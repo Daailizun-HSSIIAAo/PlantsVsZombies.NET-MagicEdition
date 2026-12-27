@@ -737,7 +737,9 @@ namespace MagicEdition.Gameplay
 				if (cfg != null)
 				{
 					string dir = string.IsNullOrEmpty(ModLoader.ModsDirectory) ? Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Mods") : ModLoader.ModsDirectory;
-					string ownerDir = Path.Combine(dir, cfg.OwnerId ?? "magic_edition");
+					string ownerDir = null;
+					try { if (!string.IsNullOrEmpty(cfg.OwnerId)) ownerDir = ModLoader.GetModDirectory(cfg.OwnerId); } catch { }
+					if (string.IsNullOrEmpty(ownerDir)) ownerDir = Path.Combine(dir, cfg.OwnerId ?? "magic_edition");
 					string ini = Path.Combine(ownerDir, "mod_config.ini");
 					bool hadDir = Directory.Exists(ownerDir), hadFile = File.Exists(ini);
 					byte[] backup = hadFile ? File.ReadAllBytes(ini) : null;

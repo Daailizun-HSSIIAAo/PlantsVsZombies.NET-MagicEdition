@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Reflection;
 using Lawn.Modding;
 using Sexy;
@@ -256,6 +257,15 @@ namespace MagicEdition.Spells
 	public sealed class SpellLogger
 	{
 		public static void Info(string theMessage) { try { Console.WriteLine("[magic_edition] " + theMessage); } catch { } }
-		public static void Warn(string theMessage) { try { Console.WriteLine("[magic_edition][warn] " + theMessage); } catch { } }
+		public static void Warn(string theMessage)
+		{
+			try { Console.WriteLine("[magic_edition][warn] " + theMessage); } catch { }
+			try
+			{
+				// WinExe 没有控制台，警告同时落到临时诊断文件，便于排查实机运行期异常（例如 OnUpdateFrame 被隔离的异常）。
+				File.AppendAllText(Path.Combine(Path.GetTempPath(), "magic_runtime_diag.log"), DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff") + " " + theMessage + Environment.NewLine);
+			}
+			catch { }
+		}
 	}
 }

@@ -511,6 +511,19 @@ namespace MagicEdition.Spells
 						else
 						{
 							SpellBindingOptions opt = SpellBindings.CloneOptions(firstOpt);
+							// 被动产物合并所有参与合成材料绑定的触发器：例如 尸界唤生(Death) + 小鬼闹市(Interval 600t) -> 僵尸闹市(Death | Interval 600t)。
+							bool hasInterval = (opt.Triggers & SpellBindingTriggers.Interval) != 0 && opt.IntervalTicks > 0;
+							for (int pi = 1; pi < picked.Count; pi++)
+							{
+								SpellBindingOptions otherOpt = group[picked[pi]].Options;
+								if (otherOpt == null) continue;
+								if (!hasInterval && (otherOpt.Triggers & SpellBindingTriggers.Interval) != 0 && otherOpt.IntervalTicks > 0)
+								{
+									opt.IntervalTicks = otherOpt.IntervalTicks;
+									hasInterval = true;
+								}
+								opt.Triggers |= otherOpt.Triggers;
+							}
 							// 纯被动但原绑定没有任何触发器时，给一个默认 Interval 保证产物能被触发。
 							if (opt.Triggers == SpellBindingTriggers.None)
 							{

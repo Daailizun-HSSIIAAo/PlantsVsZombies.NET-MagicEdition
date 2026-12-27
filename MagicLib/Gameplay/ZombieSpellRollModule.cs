@@ -97,7 +97,10 @@ namespace MagicEdition.Gameplay
 	/// <summary>
 	/// 精英/僵尸抽法术子模块（位于 MagicLib，不修改全局僵尸原型定义，只作用于 elite_waves 出怪时抽中的这一只僵尸实例）：
 	/// 通过反射挂接 EliteWaves.EliteWavesPostSpawnHooks：
-	/// - 系统 1（SystemKind=1）：按 链式概率 + 权重 + 不重复 抽取，当次费用 = ceil(点数 × Power × 当次抽取倍率)（默认倍率第1个×1、第2个起累乘×1.5），超过当前波剩余点数预算则筛选掉，命中后真扣剩余点数预算；
+	/// - 系统 1（SystemKind=1）：按 链式概率 + 权重 + 不重复 抽取；不额外加收法术费用，而是按最终持有的法术总数取一个总倍率，直接乘到怪物原消耗上：
+	///   最终消耗 = ceil(原消耗 × 法术总数对应的倍率)，1个法术×1、2个法术总共×1.5、3个法术总共×2.25……（GetCostMultiplier(rule, 法术总数-1)）；
+	///   原消耗已在出怪时扣过一次，本模块只把最终消耗与原消耗的差额（>=0）通过钩子返回给 elite_waves，宿主把本波剩余预算修正为「扣最终消耗」，不再出现「原消耗 + 额外一笔法术费」；
+	///   抽取时以「原消耗 + 剩余预算」为最终消耗上限，超过上限的后续抽取直接停止（首抽倍率×1，最终消耗不变，因此必带法术永远可负担）；
 	/// - 系统 2（SystemKind=2，含系统1下非预定动态怪）：直接临时抽取（链式概率 + 权重 + 不重复），不考虑精英点数、不校验也不扣除预算；
 	/// 抽中的法术绑定到这只僵尸实例身上定时自动施放（阵营 Zombie）；费用消耗与能否支付完全按法术自身 Cost 设计处理，本模块不做任何豁免。
 	/// </summary>
@@ -129,8 +132,12 @@ namespace MagicEdition.Gameplay
 			public readonly Dictionary<object, ZombieCastState> States = new Dictionary<object, ZombieCastState>(ReferenceComparer.Instance);
 		}
 
+		/// <summary>抽取到法术后的自定义挂接回调：返回 true 表示已由内容侧完成挂接（如按法术语义建立触发绑定），模块不再添加默认定时施法槽位。</summary>
+		public delegate bool SpellRolledAttachment(object board, object zombie, SpellDefinition spell);
+
 		private static readonly object sGate = new object();
 		private static readonly ConditionalWeakTable<object, BoardCastBook> sBoards = new ConditionalWeakTable<object, BoardCastBook>();
+		private static readonly Dictionary<string, SpellRolledAttachment> sAttachHandlers = new Dictionary<string, SpellRolledAttachment>(StringComparer.OrdinalIgnoreCase);
 		private static ZombieSpellRollRule sGlobalRule = ZombieSpellRollRule.CreateDefault();
 		private static readonly Dictionary<int, ZombieSpellRollRule> sByArchetypeId = new Dictionary<int, ZombieSpellRollRule>();
 		private static readonly Dictionary<int, ZombieSpellRollRule> sByVanillaType = new Dictionary<int, ZombieSpellRollRule>();
@@ -158,7 +165,26 @@ namespace MagicEdition.Gameplay
 				if (sHookHandle != null) { try { sHookHandle.Dispose(); } catch { } sHookHandle = null; }
 				sGlobalRule = ZombieSpellRollRule.CreateDefault();
 				sByArchetypeId.Clear(); sByVanillaType.Clear(); sByCustomLevelId.Clear(); sByAdventureLevel.Clear(); sByGameMode.Clear();
+				sAttachHandlers.Clear();
 			}
+		}
+
+		/// <summary>注册指定法术被抽中后的自定义挂接处理器（按 SpellId 覆盖）；内容侧可借此为抽中的法术建立符合其语义的触发绑定。</summary>
+		public static void RegisterSpellAttachment(string spellId, SpellRolledAttachment handler)
+		{
+			if (string.IsNullOrWhiteSpace(spellId) || handler == null) return;
+			lock (sGate) sAttachHandlers[spellId.Trim()] = handler;
+		}
+
+		public static bool UnregisterSpellAttachment(string spellId)
+		{
+			if (string.IsNullOrWhiteSpace(spellId)) return false;
+			lock (sGate) return sAttachHandlers.Remove(spellId.Trim());
+		}
+
+		public static void ClearSpellAttachments()
+		{
+			lock (sGate) sAttachHandlers.Clear();
 		}
 
 		// ================= 规则配置 API =================
@@ -278,10 +304,11 @@ namespace MagicEdition.Gameplay
 		/// <summary>
 		/// 纯抽取算法（无副作用、不写存档、不依赖棋盘，便于自检与复用）：
 		/// - 第 i 次抽取独立概率 probs[i-1]：若概率 &lt;= 0 或随机判定未中，立即停止后续所有抽取（必须上一次抽中才抽下一次）；
-		/// - 候选 = 法术表中「未在本只怪抽中过 + 权重 &gt; 0 + 法术存在 + 未触发合成冲突过滤(AvoidFusionDrawConflicts) +（useBudget 时）当次费用不超过剩余容量(remainingCapacity - 已花费用)」；
-		/// - 当次费用 = ceil(basePoints × Power × 当次抽取倍率)，抽取倍率由 GetCostMultiplier(rule, i) 给出（默认第1个×1、第2个×1.5、第3个×2.25……）；
-		/// - 候选为空（所有法术都不满足）则立即停止后续抽取并保留当前已抽到的配置；否则按权重随机抽 1 个；
-		/// - useBudget=true 时按当次费用累计到 totalSpent（真扣语义）；useBudget=false 时忽略点数、倍率与容量。
+		/// - useBudget=true 时总消耗 = ceil(basePoints × 法术总数对应的倍率)：持有 n 个法术时取 GetCostMultiplier(rule, n-1)（默认 1 个×1、2 个总共×1.5、3 个总共×2.25，不是把逐个倍率相加），
+		///   basePoints 是怪物原消耗；不把法术作为额外一笔费用加在原消耗上，而是用这个总倍率直接放大原消耗；
+		/// - remainingCapacity 是这只怪可用于最终消耗的总点数上限（含原消耗）：每次尝试抽取前先算「若再抽中第 i 个（总数变为 i+1），最终消耗 ceil(basePoints × GetCostMultiplier(rule, i)) 是否 ≤ remainingCapacity」，超过则停止追加抽取并保留当前配置；
+		/// - 候选 = 法术表中「未在本只怪抽中过 + 权重 &gt; 0 + 法术存在 + 未触发合成冲突过滤(AvoidFusionDrawConflicts)」；候选为空立即停止并保留当前配置，否则按权重随机抽 1 个；
+		/// - totalSpent 返回 useBudget=true 时的最终消耗（原消耗 × 法术总数对应总倍率，向上取整）；useBudget=false 时忽略点数、倍率与容量，返回 0。
 		/// </summary>
 		public static List<SpellDefinition> RollSpells(ZombieSpellRollRule rule, int basePoints, int remainingCapacity, bool useBudget, Func<double> nextUnit, out int totalSpent)
 		{
@@ -325,14 +352,19 @@ namespace MagicEdition.Gameplay
 					if (u >= p) break; // 本次未中 -> 链式终止，后面不再抽
 				}
 
-				int capLeft = useBudget ? (capStart - spent) : int.MaxValue;
 				float drawMul = useBudget ? GetCostMultiplier(rule, i) : 1f;
+				// 新机制：按最终法术总数取一个总倍率乘原消耗，不是逐个累加：1个×1、2个总共×1.5、3个总共×2.25（GetCostMultiplier 默认序列已是累计幂）。
+				// 若再抽中第 i 个（总数 i+1），总倍率就是 GetCostMultiplier(rule, i)；超过「原消耗+剩余预算」上限则停止追加。
+				if (useBudget)
+				{
+					int projected = ComputeSpellCost(basePoints, 1f, drawMul);
+					if (projected > capStart) break;
+				}
 				List<ZombieSpellPoolEntry> candidates = new List<ZombieSpellPoolEntry>();
 				foreach (ZombieSpellPoolEntry e in pool)
 				{
 					if (used.Contains(e.SpellId)) continue;
 					SpellDefinition def = MagicSpellCatalog.Get(e.SpellId);
-					if (useBudget && ComputeSpellCost(basePoints, def.Power, drawMul) > capLeft) continue;
 					if (GetEffectiveWeight(e) <= 0d) continue; // 法术表权重或法术默认权重为 0：本轮不参与权重随机
 					if (fusionFilter && IsFusionDrawBlocked(def, results, fusionRecipes)) continue; // 合成冲突过滤
 					candidates.Add(e);
@@ -355,7 +387,10 @@ namespace MagicEdition.Gameplay
 				SpellDefinition picked = MagicSpellCatalog.Get(chosen.SpellId);
 				results.Add(picked);
 				used.Add(picked.Id);
-				if (useBudget) spent += ComputeSpellCost(basePoints, picked.Power, drawMul);
+				if (useBudget)
+				{
+					spent = ComputeSpellCost(basePoints, 1f, drawMul);
+				}
 			}
 			totalSpent = useBudget ? spent : 0;
 			return results;
@@ -455,12 +490,13 @@ namespace MagicEdition.Gameplay
 				BindContextProperties(ctxObj);
 				object board = sPropBoard != null ? sPropBoard.GetValue(ctxObj, null) : null;
 				object zombie = sPropZombie != null ? sPropZombie.GetValue(ctxObj, null) : null;
-				if (board == null || zombie == null) return 0;
+				if (board == null || zombie == null || ModWaveApi.IsNonGameplayZombie(zombie)) return 0;
 				int wave = sPropWave != null ? Convert.ToInt32(sPropWave.GetValue(ctxObj, null)) : -1;
 				int systemKind = sPropSystemKind != null ? Convert.ToInt32(sPropSystemKind.GetValue(ctxObj, null)) : 2;
 				int baseType = sPropBaseType != null ? Convert.ToInt32(sPropBaseType.GetValue(ctxObj, null)) : 0;
 				int finalArch = sPropFinalArchetype != null ? Convert.ToInt32(sPropFinalArchetype.GetValue(ctxObj, null)) : 0;
 				int remaining = sPropRemaining != null ? Convert.ToInt32(sPropRemaining.GetValue(ctxObj, null)) : 0;
+				bool converted = sPropConverted != null && Convert.ToBoolean(sPropConverted.GetValue(ctxObj, null));
 
 				int zombieArch = 0;
 				try { zombieArch = ModContentRegistry.GetArchetypeIdOfZombie(zombie); } catch { }
@@ -472,11 +508,23 @@ namespace MagicEdition.Gameplay
 				if (rule == null || rule.Enabled == false || rule.Spells == null || rule.Spells.Count == 0) return 0;
 
 				int basePoints = ResolveBasePoints(board, wave, baseType, currentArch, finalArch);
+				// elite_waves 系统1 在 RunPostSpawnHooks 之前已按精英 ElitePoints 扣过「原消耗」；本模块的新计费口径是：
+				// 最终消耗 = ceil(原消耗 × Σ 法术倍率)，不再额外加一笔法术费。因此把原消耗加回容量作为「最终消耗上限」，
+				// RollSpells 返回最终消耗后，这里只返回与已扣原消耗的差额（>=0），宿主修正后的净扣费 = 原消耗 + 差额 = 最终消耗。
+				int originalPaid = 0;
+				if (useBudget && converted && finalArch > 0)
+				{
+					try { originalPaid = Math.Max(0, ModContentRegistry.GetElitePoints(finalArch, board, wave)); } catch { originalPaid = 0; }
+				}
+				int costBase = originalPaid > 0 ? originalPaid : basePoints;
+				int totalAllowance = Math.Max(0, remaining) + originalPaid;
 				int totalSpent;
-				List<SpellDefinition> rolled = RollSpells(rule, basePoints, Math.Max(0, remaining), useBudget, DefaultNextUnit, out totalSpent);
+				List<SpellDefinition> rolled = RollSpells(rule, costBase, totalAllowance, useBudget, DefaultNextUnit, out totalSpent);
 				if (rolled.Count > 0) AttachSpellsToZombie(board, zombie, rolled, rule.CastIntervalTicks ?? 180);
 
-				return useBudget ? totalSpent : 0; // 系统2不考虑精英点数、不扣预算
+				if (!useBudget) return 0; // 系统2不考虑精英点数、不扣预算
+				// 未转化精英（原消耗未由精英系统扣过）时 originalPaid=0，返回完整最终消耗；已转化精英只返回超出原消耗的差额，不重复扣原消耗。
+				return Math.Max(0, totalSpent - originalPaid);
 			}
 			catch (Exception ex)
 			{
@@ -504,21 +552,39 @@ namespace MagicEdition.Gameplay
 
 		public static void AttachSpellsToZombie(object board, object zombie, List<SpellDefinition> spells, int intervalTicks = 180)
 		{
-			if (board == null || zombie == null || spells == null || spells.Count == 0) return;
+			if (board == null || zombie == null || ModWaveApi.IsNonGameplayZombie(zombie) || spells == null || spells.Count == 0) return;
 			BoardCastBook book = sBoards.GetValue(board, _ => new BoardCastBook());
+			int now = SpellSystem.GetCurrentTick(board);
+			int offset;
 			lock (book.Gate)
 			{
-				ZombieCastState st;
-				if (!book.States.TryGetValue(zombie, out st))
+				ZombieCastState existing;
+				offset = book.States.TryGetValue(zombie, out existing) && existing != null ? existing.Slots.Count * 25 : 0;
+			}
+			foreach (SpellDefinition def in spells)
+			{
+				if (def == null || string.IsNullOrEmpty(def.Id)) continue;
+				// 已持有（抽取槽位或触发绑定）则不重复挂接。
+				if (GetHeldSpells(board, zombie).Any(x => x != null && string.Equals(x.Id, def.Id, StringComparison.OrdinalIgnoreCase))) continue;
+
+				SpellRolledAttachment handler = null;
+				lock (sGate) sAttachHandlers.TryGetValue(def.Id, out handler);
+				if (handler != null)
 				{
-					st = new ZombieCastState { ZombieRef = new WeakReference(zombie), Slots = new List<CastSlot>() };
-					book.States[zombie] = st;
+					bool attached = false;
+					try { attached = handler(board, zombie, def); }
+					catch (Exception ex) { SpellLogger.Warn("ZombieSpellRollModule attach handler exception isolated (" + def.Id + "): " + ex.Message); }
+					if (attached) continue;
 				}
-				int now = SpellSystem.GetCurrentTick(board);
-				int offset = st.Slots.Count * 25;
-				foreach (SpellDefinition def in spells)
+
+				lock (book.Gate)
 				{
-					if (def == null) continue;
+					ZombieCastState st;
+					if (!book.States.TryGetValue(zombie, out st) || st == null)
+					{
+						st = new ZombieCastState { ZombieRef = new WeakReference(zombie), Slots = new List<CastSlot>() };
+						book.States[zombie] = st;
+					}
 					if (st.Slots.Any(s => s.Spell != null && string.Equals(s.Spell.Id, def.Id, StringComparison.OrdinalIgnoreCase))) continue;
 					st.Slots.Add(new CastSlot { Spell = def, IntervalTicks = Math.Max(30, intervalTicks), NextTick = now + 60 + offset });
 					offset += 25;
@@ -590,7 +656,7 @@ namespace MagicEdition.Gameplay
 			{
 				object zombie = kv.Value.ZombieRef != null ? kv.Value.ZombieRef.Target : null;
 				SpellTarget target = zombie != null ? SpellBindings.FindRawTarget(board, SpellEntityKind.Zombie, zombie) : default(SpellTarget);
-				if (zombie == null || !target.IsValid)
+				if (zombie == null || !target.IsValid || ModWaveApi.IsNonGameplayZombie(zombie))
 				{
 					if (dead == null) dead = new List<object>();
 					dead.Add(kv.Key);
