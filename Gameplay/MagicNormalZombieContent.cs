@@ -113,11 +113,14 @@ namespace MagicEdition.Gameplay
 		private static readonly ConditionalWeakTable<object, FootSnapshot> sLastFoot = new ConditionalWeakTable<object, FootSnapshot>();
 		// 小鬼游泳动画：复制原版 Zombie_imp 并新增 anim_swim(104..136 帧)/duckytube/whitewave，_ground 也补齐第二段游泳位移。
 		private const string ImpSwimReanimId = "magic_edition:zombie_imp_swim";
-		private sealed class ImpSwimState { public bool Applied; public bool Water; public bool WasEating; }
+		private sealed class ImpSwimState { public bool Applied; public bool Water; public bool RingWorn; }
 		private static readonly ConditionalWeakTable<object, ImpSwimState> sSummonedImps = new ConditionalWeakTable<object, ImpSwimState>();
 		private static bool sImpSwimAvailable;
 		private static string sImpSwimReanimId = string.Empty;
 		private static readonly FieldInfo sInPool = Field("mInPool");
+		private static readonly FieldInfo sZombieHeight = Field("mZombieHeight");
+		private const string SummonedImpMarkKey = "magic_edition:summoned_imp.v1";
+		private const string SummonedImpRingKey = "magic_edition:summoned_imp.ring.v1";
 
 		private static FieldInfo Field(string name)
 		{
@@ -296,29 +299,25 @@ namespace MagicEdition.Gameplay
 			catch (Exception ex) { SpellLogger.Warn("[imp_swim] register failed: " + ex.Message); }
 		}
 
-		private static bool IsImpInWater(object board, object zombie, int row)
-		{
-			if (zombie != null && Get(sInPool, zombie, false)) return true;
-			if (board == null) return false;
-			try { return ModGridApi.GetNativePlantRow(board, row) == 2; } catch { return false; }
-		}
+		/// <summary>以原版实际水域状态 mInPool 为准（挂载在数组上的行属性不是实时状态：出水时 mInPool 会保持到离水高度过渡结束，上岸后为 false）。</summary>
+		private static bool IsImpInWater(object zombie) { return zombie != null && Get(sInPool, zombie, false); }
 
-		private static bool ApplyImpSwimAnimation(object zombie, bool water)
+		private static bool ApplyImpSwimAnimation(object zombie, bool water, bool wearRing)
 		{
 			if (!sImpSwimAvailable || zombie == null || string.IsNullOrEmpty(sImpSwimReanimId)) return false;
 			try
 			{
-				// 水路：anim_swim（帧104..136，duckytube/whitewave 仅该段可见，_ground 第二段提供同速位移，UpdateAnimSpeed 自动同步）；
+				// 水路：anim_swim（帧104..136；新版素材 duckytube/whitewave 覆盖全时间线，含啃食段33..59，_ground 第二段提供同速位移）；
 				// 陆地：同一扩展定义的 anim_walk（帧0..32，_ground 第一段），保证离开水后完全恢复原版行走。
 				bool applied = ModEntityAnimationApi.SetBodyAnimation(zombie, sImpSwimReanimId, water ? "anim_swim" : "anim_walk", ReanimLoopType.REANIM_LOOP, 0f);
-				if (applied) ApplyImpSwimRenderLift(zombie, water);
+				if (applied) ApplyImpSwimVisuals(zombie, water, wearRing);
 				return applied;
 			}
 			catch (Exception ex) { SpellLogger.Warn("[imp_swim] SetBodyAnimation failed: " + ex.Message); return false; }
 		}
 
 		// 小鬼身高矮，泳池水面线固定；水中整体上移一点让小部分身体与游泳圈露出水面。设计像素，负 Y 为向上。
-		public const float ImpSwimRenderLift = 12f;
+		public const float ImpSwimRenderLift = 32f;
 		private static readonly string[] ImpSwimBodyTracks = new string[]
 		{
 			"zombie_imp_body1", "zombie_imp_innerarm_upper", "zombie_imp_innerarm_lower", "zombie_imp_outerarm_upper", "zombie_outerarm_lower",
@@ -332,6 +331,52 @@ namespace MagicEdition.Gameplay
 				ModAnimTrackApi.SetPrimaryTrackTransform(zombie, ImpSwimBodyTracks[i], 0f, offsetY);
 		}
 
+		/// <summary>每帧可重复调用的幂等视觉维护：水中整体抬升并显示泳圈/白浪；陆地清零抬升、隐藏白浪，下过水的小鬼继续显示泳圈。
+		/// 原版 SetupReanimLayers/离池 CheckForPool 可能隐藏泳圈，读档/啃食切换动画也会重建可见性，因此必须持续重申。</summary>
+		private static void ApplyImpSwimVisuals(object zombie, bool inPool, bool ringWorn)
+		{
+			ApplyImpSwimRenderLift(zombie, inPool);
+			if (inPool)
+			{
+				// 从泳池墓碑/水面钻出的上升阶段（PHASE_RISING_FROM_GRAVE）小鬼身体尚在水下，此时不能先画出泳圈/白浪。
+				// 等原版起水阶段结束、进入普通姿态后再显示；否则泳圈会忽略裁剪提前漂在水面上。
+				bool risingFromWater = false;
+				try { risingFromWater = Equals(Get<object>(sZombiePhase, zombie, null), sPhaseRisingFromGrave); } catch { }
+				if (risingFromWater)
+				{
+					ModAnimTrackApi.SetTrackIgnoreClipRect(zombie, "zombie_duckytube", false);
+					ModAnimTrackApi.SetTrackIgnoreClipRect(zombie, "zombie_whitewave", false);
+					ModAnimTrackApi.HideTrackPrefix(zombie, "zombie_duckytube");
+					ModAnimTrackApi.HideTrackPrefix(zombie, "zombie_whitewave");
+					return;
+				}
+				// 原版泳池僵尸的救生圈忽略水面裁剪，始终盖在泳池绘制之上；抬升只改位置，吃食等低姿态时仍需跳过裁剪才不会只露出半圈。
+				ModAnimTrackApi.SetTrackIgnoreClipRect(zombie, "zombie_duckytube", true);
+				ModAnimTrackApi.ShowTrackPrefix(zombie, "zombie_duckytube");
+				// mInPool 在离池上浮（OUT_OF_POOL）期间仍保持 true，直到 mAltitude 回到 0 才清零；
+				// 白浪属于水面本体，必须在开始上岸时立刻消失，而不是继续跟着整段出水动作绘制。入水下沉（IN_TO_POOL）同理等稳定在水面再显示。
+				int poolHeight = Get(sZombieHeight, zombie, 0); // 0 NORMAL, 1 IN_TO_POOL, 2 OUT_OF_POOL
+				if (poolHeight == 1 || poolHeight == 2)
+				{
+					ModAnimTrackApi.SetTrackIgnoreClipRect(zombie, "zombie_whitewave", false);
+					ModAnimTrackApi.HideTrackPrefix(zombie, "zombie_whitewave");
+				}
+				else
+				{
+					ModAnimTrackApi.SetTrackIgnoreClipRect(zombie, "zombie_whitewave", true);
+					ModAnimTrackApi.ShowTrackPrefix(zombie, "zombie_whitewave");
+				}
+			}
+			else
+			{
+				ModAnimTrackApi.SetTrackIgnoreClipRect(zombie, "zombie_duckytube", false);
+				ModAnimTrackApi.SetTrackIgnoreClipRect(zombie, "zombie_whitewave", false);
+				if (ringWorn) ModAnimTrackApi.ShowTrackPrefix(zombie, "zombie_duckytube");
+				else ModAnimTrackApi.HideTrackPrefix(zombie, "zombie_duckytube");
+				ModAnimTrackApi.HideTrackPrefix(zombie, "zombie_whitewave");
+			}
+		}
+
 		/// <summary>法术召唤出小鬼后调用：切换为扩展重动画并按当前是否在水中选择游泳/行走；只有登记在此表的小鬼才由行为持续维护。</summary>
 		private static void PrepareSummonedImpAnimation(object zombie, object board, int row)
 		{
@@ -339,9 +384,12 @@ namespace MagicEdition.Gameplay
 			try
 			{
 				ImpSwimState st = sSummonedImps.GetOrCreateValue(zombie);
-				bool water = IsImpInWater(board, zombie, row);
-				st.Water = water; st.WasEating = IsEating(zombie);
-				st.Applied = ApplyImpSwimAnimation(zombie, water);
+				// 持久化标记：读档/重新进入游戏后新僵尸对象不在 ConditionalWeakTable 里，帧更新凭该标记重新接管动画与抬升。
+				try { ModSaveApi.SetEntityData(zombie, SummonedImpMarkKey, "1"); } catch { }
+				bool water = IsImpInWater(zombie);
+				st.Water = water; st.RingWorn = water;
+				if (water) { try { ModSaveApi.SetEntityData(zombie, SummonedImpRingKey, "1"); } catch { } }
+				st.Applied = ApplyImpSwimAnimation(zombie, water, st.RingWorn);
 			}
 			catch (Exception ex) { SpellLogger.Warn("[imp_swim] prepare failed: " + ex.Message); }
 		}
@@ -359,16 +407,55 @@ namespace MagicEdition.Gameplay
 					object z = views[i].Zombie;
 					if (z == null) continue;
 					ImpSwimState st;
-					if (!sSummonedImps.TryGetValue(z, out st) || st == null) continue;
-					if (!st.Applied && !sImpSwimAvailable) continue;
-					bool water = IsImpInWater(board, z, views[i].Row);
-					bool eating = IsEating(z);
-					bool needApply = !st.Applied || water != st.Water || (st.Water && !eating && st.WasEating);
-					if (needApply)
+					// Zombie 对象会被对象池复用：旧召唤小鬼死亡后，同一个 raw 对象可能被重新初始化为普通/植物僵尸，
+					// ConditionalWeakTable 的旧条目不会自动按 Reset 清理。必须每帧以实体持久化标记为准校验当前身份；
+					// 不是带标记的召唤小鬼时立即移除旧条目，绝不把扩展重动画/抬升施加到复用该对象的新僵尸上。
+					string mark;
+					try { mark = ModSaveApi.GetEntityData(z, SummonedImpMarkKey); } catch { mark = null; }
+					if (!string.Equals(mark, "1", StringComparison.Ordinal))
 					{
-						st.Water = water; st.Applied = ApplyImpSwimAnimation(z, water);
+						sSummonedImps.Remove(z);
+						continue;
 					}
-					st.WasEating = eating;
+					if (!sSummonedImps.TryGetValue(z, out st) || st == null)
+					{
+						st = sSummonedImps.GetOrCreateValue(z);
+						st.Applied = false; st.Water = false; st.RingWorn = false;
+					}
+					bool inPool = IsImpInWater(z);
+					int height = Get(sZombieHeight, z, 0); // ZombieHeight: 0 NORMAL, 1 IN_TO_POOL, 2 OUT_OF_POOL
+					if (inPool && !st.RingWorn)
+					{
+						st.RingWorn = true;
+						try { ModSaveApi.SetEntityData(z, SummonedImpRingKey, "1"); } catch { }
+					}
+					bool hasCustomBody = false;
+					try { hasCustomBody = st.Applied && ModAnimTrackApi.TrackExists(z, "anim_swim"); } catch { hasCustomBody = false; }
+					if (!hasCustomBody)
+					{
+						// 读档恢复/重进游戏（或主体被原版流程重新初始化）：恢复泳圈标记并重新挂载扩展重动画；运行时的轨道变换覆盖不入存档，必须重建。
+						if (!st.RingWorn)
+						{
+							string ringMark;
+							try { ringMark = ModSaveApi.GetEntityData(z, SummonedImpRingKey); } catch { ringMark = null; }
+							st.RingWorn = string.Equals(ringMark, "1", StringComparison.Ordinal);
+						}
+						st.Water = inPool;
+						st.Applied = ApplyImpSwimAnimation(z, inPool && height == 0, st.RingWorn);
+						if (inPool && height == 0 && IsEating(z))
+						{
+							// 读档时正在啃食：仅把刚挂载的默认游泳层切回原版 anim_eat；结束仍交给原版 StopEating 自然混合回 anim_swim。
+							ModAnimTrackApi.PlayTrackAnimation(z, "anim_eat", ReanimLoopType.REANIM_LOOP, 0, 0f);
+							Invoke(z, sUpdateAnimSpeed);
+						}
+						continue;
+					}
+					st.Water = inPool;
+					// 不依赖“只在状态切换时设置一次”：读档后的首帧、原版检查泳池/SetupReanimLayers、啃食切 anim_eat 都可能覆盖渲染组或轨道实例。
+					// 每帧重申整体抬升 + 泳圈/白浪显隐，保证水中（含啃食/入水/离水过渡）泳圈始终盖在泳池之上，上岸后抬升归零而泳圈保留。
+					ApplyImpSwimVisuals(z, inPool, st.RingWorn);
+					// 动画播放切换完全交给原版：StartEating 播 anim_eat，StopEating→StartWalkAnim 在泳池中自动以原版混合过渡到 anim_swim。
+					// MOD 绝不在啃食结束/恢复时重播或替换主体动画，只维护上面的抬升与渲染层显隐，避免重置动画时间线造成姿态跳变。
 				}
 			}
 			catch (Exception ex) { SpellLogger.Warn("[imp_swim] frame update failed: " + ex.Message); }
