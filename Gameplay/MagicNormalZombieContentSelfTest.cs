@@ -766,6 +766,123 @@ namespace MagicEdition.Gameplay
 					&& zombieArgs.ElitePolicy == ModZombieElitePolicy.MustNotBeElite
 					&& spawnSub != null && seenPolicy == ModZombieElitePolicy.MayBeElite;
 				MagicSelfTest.Check("NZ14 spawn elite policy tri-state (MayBeElite=0/MustBeElite=1/MustNotBeElite=2) event args defaults/write and OnSpawning subscribe/dispose", policyOk);
+
+				// ---- NZ18 僵尸闹市（Death|Interval600）死亡帧不得同时触发定时：
+				//      无头棋盘无法构造真实 Zombie（AddZombieInRow 依赖真实 LawnApp），因此用 SpellCastStarted 严密记录真实绑定链路触发的施法及触发来源，
+				//      并校验触发判定函数：死亡动画（血量0/PHASE_ZOMBIE_DYING）期间 600t 的 Interval 必须暂停；随后死亡事件只触发 1 次 Death；重复死亡事件不重复触发。
+				//      另用存活棋盘验证 600t/1200t 定时仍按 Interval 正常触发（Effect 内部据此走非精英普通僵尸分支），之后死亡事件再触发 1 次 Death。
+				bool marketDeathOnceOk = false;
+				string marketDeathDiag = "";
+				object boardMarket = MagicSelfTest.NewBoard(0);
+				object boardMarketAlive = MagicSelfTest.NewBoard(0);
+				SpellDefinition marketDef = MagicSpellCatalog.Get(MagicNormalZombieContent.SpellZombieMarket);
+				FieldInfo marketTriggerField = typeof(MagicNormalZombieContent).GetField("sLastBindingTrigger", BindingFlags.Static | BindingFlags.NonPublic);
+				List<SpellBindingTriggers> marketCasts = new List<SpellBindingTriggers>();
+				EventHandler<SpellCastEventArgs> marketCastSpy = (s, e) =>
+				{
+					if (e == null || e.Cast == null || marketDef == null || !ReferenceEquals(e.Cast.Definition, marketDef)) return;
+					object tv = marketTriggerField != null ? marketTriggerField.GetValue(null) : null;
+					marketCasts.Add(tv is SpellBindingTriggers ? (SpellBindingTriggers)tv : SpellBindingTriggers.None);
+				};
+				try
+				{
+					SpellDefinition shijieDef = MagicSpellCatalog.Get(MagicNormalZombieContent.SpellSummonNormal);
+					SpellDefinition xiaoguiDef = MagicSpellCatalog.Get(MagicNormalZombieContent.SpellImpMarket);
+					List<SpellDefinition> marketMats = new List<SpellDefinition>();
+					if (shijieDef != null) marketMats.Add(shijieDef);
+					if (xiaoguiDef != null) marketMats.Add(xiaoguiDef);
+
+					SpellBindings.ClearBoard(boardMarket);
+					ZombieSpellRollModule.ClearBoard(boardMarket);
+					float marketX = ModNativeWorldApi.GridToDesignX(boardMarket, 4, 2);
+					object marketZombie = MagicSelfTest.AddZombie(boardMarket, 270, 2, marketX, 220f, 9850);
+					Set(marketZombie, "mModZombieDefId", elite1Arch);
+					ZombieSpellRollModule.AttachSpellsToZombie(boardMarket, marketZombie, marketMats, MagicNormalZombieContent.ImpSummonIntervalTicks);
+					int marketFused = SpellFusion.ProcessBoardBindings(boardMarket);
+					int bindingsBeforeDeath = SpellBindings.GetAll(boardMarket).Length;
+					marketCasts.Clear();
+					SpellSystem.SpellCastStarted += marketCastSpy;
+					for (int t = 1; t <= MagicNormalZombieContent.ImpSummonIntervalTicks - 1; t++)
+					{
+						SpellSystem.Tick(boardMarket, t);
+						SpellBindings.Tick(boardMarket);
+					}
+					int idleCasts = marketCasts.Count;
+					// 进入原版死亡动画：mBodyHealth=0、PHASE_ZOMBIE_DYING，但 mDead 仍为 false（DieNoLoot/亡语事件尚未触发）
+					Set(marketZombie, "mBodyHealth", 0);
+					FieldInfo phaseField = marketZombie.GetType().GetField("mZombiePhase", BindingFlags.Public | BindingFlags.Instance);
+					object dyingPhase = phaseField != null ? Enum.Parse(phaseField.FieldType, "PHASE_ZOMBIE_DYING") : null;
+					if (phaseField != null && dyingPhase != null) phaseField.SetValue(marketZombie, dyingPhase);
+					// 恰好在 600t 触发 Interval 点：死亡动画期间应暂停，不能提前施法
+					SpellSystem.Tick(boardMarket, MagicNormalZombieContent.ImpSummonIntervalTicks);
+					SpellBindings.Tick(boardMarket);
+					int dyingTickCasts = marketCasts.Count;
+					int bindingsDuringDying = SpellBindings.GetAll(boardMarket).Length;
+					bool triggerSemanticsOk = !MagicNormalZombieContent.IsZombieMarketDeathTrigger(SpellBindingTriggers.Interval, marketZombie)
+						&& MagicNormalZombieContent.IsZombieMarketDeathTrigger(SpellBindingTriggers.Death, marketZombie);
+					// 死亡事件到达：触发唯一一次 Death 施法并移除绑定
+					SpellBindings.NotifyZombieDied(boardMarket, marketZombie);
+					int deathCasts = marketCasts.Count;
+					bool marketDeathTriggerOk = deathCasts == 1 && marketCasts[0] == SpellBindingTriggers.Death;
+					int bindingsAfterDeath = SpellBindings.GetAll(boardMarket).Length;
+					// 重复死亡事件不得再次施法
+					SpellBindings.NotifyZombieDied(boardMarket, marketZombie);
+					int duplicateDeathCasts = marketCasts.Count;
+
+					// 存活棋盘：定时 600t/1200t 必须照常触发 Interval（非精英普通僵尸分支），死亡只追加一次 Death
+					SpellBindings.ClearBoard(boardMarketAlive);
+					ZombieSpellRollModule.ClearBoard(boardMarketAlive);
+					float aliveX = ModNativeWorldApi.GridToDesignX(boardMarketAlive, 4, 2);
+					object aliveZombie = MagicSelfTest.AddZombie(boardMarketAlive, 270, 2, aliveX, 220f, 9851);
+					Set(aliveZombie, "mModZombieDefId", elite1Arch);
+					ZombieSpellRollModule.AttachSpellsToZombie(boardMarketAlive, aliveZombie, marketMats, MagicNormalZombieContent.ImpSummonIntervalTicks);
+					int aliveFused = SpellFusion.ProcessBoardBindings(boardMarketAlive);
+					marketCasts.Clear();
+					for (int t = 1; t <= MagicNormalZombieContent.ImpSummonIntervalTicks - 1; t++)
+					{
+						SpellSystem.Tick(boardMarketAlive, t);
+						SpellBindings.Tick(boardMarketAlive);
+					}
+					int aliveBeforeDue = marketCasts.Count;
+					SpellSystem.Tick(boardMarketAlive, MagicNormalZombieContent.ImpSummonIntervalTicks);
+					SpellBindings.Tick(boardMarketAlive);
+					int aliveFirstDue = marketCasts.Count;
+					int aliveBindings = SpellBindings.GetAll(boardMarketAlive).Length;
+					for (int t = MagicNormalZombieContent.ImpSummonIntervalTicks + 1; t <= MagicNormalZombieContent.ImpSummonIntervalTicks * 2; t++)
+					{
+						SpellSystem.Tick(boardMarketAlive, t);
+						SpellBindings.Tick(boardMarketAlive);
+					}
+					int aliveSecondDue = marketCasts.Count;
+					SpellSystem.Tick(boardMarketAlive, MagicNormalZombieContent.ImpSummonIntervalTicks * 2 + 1);
+					SpellBindings.Tick(boardMarketAlive);
+					SpellBindings.NotifyZombieDied(boardMarketAlive, aliveZombie);
+					int aliveAfterDeath = marketCasts.Count;
+					bool marketAliveIntervalOk = aliveFused == 1 && aliveBeforeDue == 0 && aliveFirstDue == 1 && aliveBindings == 1
+						&& aliveSecondDue == 2 && aliveAfterDeath == 3
+						&& marketCasts[0] == SpellBindingTriggers.Interval && marketCasts[1] == SpellBindingTriggers.Interval
+						&& marketCasts[2] == SpellBindingTriggers.Death;
+
+					marketDeathOnceOk = marketFused == 1 && bindingsBeforeDeath == 1
+						&& idleCasts == 0 && dyingTickCasts == 0 && bindingsDuringDying == 1 && triggerSemanticsOk
+						&& marketDeathTriggerOk && bindingsAfterDeath == 0 && duplicateDeathCasts == 1
+						&& marketAliveIntervalOk;
+					marketDeathDiag = "fused=" + marketFused + "/" + aliveFused
+						+ " bindings=" + bindingsBeforeDeath + "/" + bindingsDuringDying + "/" + bindingsAfterDeath
+						+ " idle/dyingTick/death/dup=" + idleCasts + "/" + dyingTickCasts + "/" + deathCasts + "/" + duplicateDeathCasts
+						+ " trigger=" + triggerSemanticsOk + " first0=" + (marketCasts.Count > 0 ? marketCasts[0].ToString() : "none")
+						+ " alive=" + aliveFirstDue + "/" + aliveSecondDue + "/" + aliveAfterDeath;
+				}
+				catch (Exception marketEx) { marketDeathDiag = marketEx.GetType().Name + ": " + marketEx.Message; }
+				finally
+				{
+					SpellSystem.SpellCastStarted -= marketCastSpy;
+					ZombieSpellRollModule.ClearBoard(boardMarket);
+					SpellBindings.ClearBoard(boardMarket);
+					ZombieSpellRollModule.ClearBoard(boardMarketAlive);
+					SpellBindings.ClearBoard(boardMarketAlive);
+				}
+				MagicSelfTest.Check("NZ18 jiangshi_naoshi (Death|Interval600) pauses timed summon while dying, fires Death once, and keeps alive Interval summons non-elite [" + marketDeathDiag + "]", marketDeathOnceOk);
 			}
 			finally
 			{

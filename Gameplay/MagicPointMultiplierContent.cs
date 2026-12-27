@@ -1,5 +1,5 @@
 // ============================================================================
-// 内容侧：全关卡僵尸点数 / 精英点数倍率设置（默认 Z=6、E=2，可在 MOD 菜单调整）。
+// 内容侧：全关卡僵尸点数 / 精英点数倍率设置（默认 Z=4、E=2，可在 MOD 菜单调整）。
 //
 // 入口：F9 MOD 菜单 → 魔法版（magic_edition）→ 配置段两个 Choice 配置项（点击循环切换，
 // 自动持久化到 Mods/magic_edition/mod_config.ini）。
@@ -7,7 +7,7 @@
 // 宿主语义（ModLevelRegistry / elite_waves）：
 //   * ZombiePointsMultiplier = Z：在 Board.PickZombieWaves 规划每波基础点数后乘 Z。
 //   * ElitePointsMultiplier = E：精英点数独立倍率；系统1精英预算先由已乘 Z 的波次点数
-//     算出 rawElitePoints，再乘 E。因此相对原版波预算的精英总倍率 = Z × E（默认 6×2=12）。
+//     算出 rawElitePoints，再乘 E。因此相对原版波预算的精英总倍率 = Z × E（默认 4×2=8）。
 //
 // 「所有关卡」覆盖方式：宿主 RegisterPointMultipliers 按关卡键精确匹配，没有通配符键；
 // 而上下文解析顺序为 自定义关卡 Id > pvz:adventure:<1..50> > pvz:mode:<GameMode>。
@@ -30,9 +30,9 @@ namespace MagicEdition.Gameplay
 		public const string OwnerId = MagicContent.Owner;
 		public const string ZombieConfigId = "magic_global_zombie_points_multiplier";
 		public const string EliteConfigId = "magic_global_elite_points_multiplier";
-		public const float DefaultZombieMultiplier = 6f;
+		public const float DefaultZombieMultiplier = 4f;
 		public const float DefaultEliteMultiplier = 2f;
-		public const int DefaultZombieOptionIndex = 5;
+		public const int DefaultZombieOptionIndex = 3;
 		public const int DefaultEliteOptionIndex = 4;
 		public const int Priority = 100;
 

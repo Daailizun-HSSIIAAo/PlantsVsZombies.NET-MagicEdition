@@ -538,6 +538,12 @@ namespace MagicEdition.Spells
 					// 死亡事件应已同步派发；这里只清理没有 Death 监听或错过事件的失效绑定。
 					remove.Add(b.Id); continue;
 				}
+				if (b.Bound.Kind == SpellEntityKind.Zombie && (!b.Bound.Zombie.IsAlive || b.Bound.Health <= 0))
+				{
+					// 僵尸已进入死亡动画或血量归零（mDead 尚未置位、Death 事件尚未到达）时，周期/条件轮询一律暂停：
+					// 绑定保留给随后的 Death 亡语事件一次性触发并移除，避免死亡帧同时触发定时与亡语（例如僵尸闹市一次召唤两只精英）。
+					continue;
+				}
 				SpellAimPoint liveAim = AimFromTarget(b.Board, b.Bound);
 				if (liveAim.Valid) { b.LastAim = liveAim; b.HasLastAim = true; }
 				bool intervalDue = (b.Opt.Triggers & SpellBindingTriggers.Interval) != 0 && b.Opt.IntervalTicks > 0 && b.NextTick >= 0 && now >= b.NextTick;
@@ -550,8 +556,7 @@ namespace MagicEdition.Spells
 				}
 				if (condDue) b.NextConditionTick = now + Math.Max(1, b.Opt.ConditionIntervalTicks);
 				SpellBindingTriggers trigger = intervalDue ? SpellBindingTriggers.Interval : SpellBindingTriggers.ConditionPoll;
-				bool tickFired = TryFire(b, trigger, b.Bound, default(SpellTarget), null, trigger == SpellBindingTriggers.Interval ? "interval" : "condition_poll");
-				if (b.Def != null && string.Equals(b.Def.Id, "magic_edition:dianhuo", StringComparison.OrdinalIgnoreCase)) SpellLogger.Warn("[ignite] tick trigger=" + trigger + " now=" + now + " fired=" + tickFired + " casts=" + b.CastsDone + " invalid=" + b.Invalid);
+				TryFire(b, trigger, b.Bound, default(SpellTarget), null, trigger == SpellBindingTriggers.Interval ? "interval" : "condition_poll");
 				if (b.Invalid || (b.Opt.MaxCasts > 0 && b.CastsDone >= b.Opt.MaxCasts)) remove.Add(b.Id);
 			}
 			if (remove.Count > 0) lock (sGate) state.Bindings.RemoveAll(b => remove.Contains(b.Id) || b.Invalid);

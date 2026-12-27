@@ -31,6 +31,7 @@ namespace MagicEdition
 			MagicContent.Initialize(dir);
 			MagicSchools.RegisterAll();
 			MagicNormalZombieContent.Initialize();
+			MagicRoadblockZombieContent.Initialize();
 			MagicPointMultiplierContent.Initialize(!verify);
 			// 读取/初始化进度（真实存档位于 userdata；verify 使用临时隔离路径，不污染玩家）。
 			MagicProfileStore.Reload();
@@ -40,6 +41,8 @@ namespace MagicEdition
 			{
 				MagicUI.Initialize();
 				MagicDiagnosticsUi.Initialize();
+				try { ModMenuRegistry.RegisterItem("magic_edition.summon_imp_market_elite1", "魔法版 · 召唤路障精英1（小鬼闹市·第三路水路）", MagicNormalZombieContent.DebugSummonImpMarketElite1, ModMenuScope.Menu); }
+				catch (Exception ex) { SpellLogger.Warn("[menu] register summon item failed: " + ex.Message); }
 				if (MagicContent.LoadReport != null && MagicContent.LoadReport.Errors.Count > 0) MagicDiagnosticsUi.Open();
 				SpellLogger.Info("magic edition ready: " + (MagicContent.LoadReport != null ? MagicContent.LoadReport.Spells : 0) + " spells, profile=" + MagicProfileStore.PathInUse + ", B opens spellbook");
 			}
@@ -47,6 +50,7 @@ namespace MagicEdition
 			{
 				MagicFactionEnergySelfTest.Register();
 				MagicNormalZombieContentSelfTest.Register();
+				MagicRoadblockZombieContentSelfTest.Register();
 				MagicPointMultiplierSelfTest.Register();
 				MagicSelfTest.RunAndWrite(dir);
 			}
@@ -110,9 +114,11 @@ namespace MagicEdition
 			MagicGameplay.UnbindEvents();
 			try { MagicPointMultiplierContent.Shutdown(); } catch { }
 			try { MagicNormalZombieContent.Shutdown(); } catch { }
+			try { MagicRoadblockZombieContent.Shutdown(); } catch { }
 			SpellFusion.Shutdown();
 			ZombieSpellRollModule.Shutdown();
 			MagicUI.Shutdown();
+			try { ModMenuRegistry.UnregisterItem("magic_edition.summon_imp_market_elite1"); } catch { }
 			MagicDiagnosticsUi.Shutdown();
 			SpellSystem.Shutdown();
 			SpellAutoCastApi.Shutdown();

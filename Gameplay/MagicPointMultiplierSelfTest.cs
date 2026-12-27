@@ -1,5 +1,5 @@
 // ============================================================================
-// 内容侧自检：全关卡僵尸/精英点数倍率配置项、默认 6/2、全关卡键覆盖、优先级、
+// 内容侧自检：全关卡僵尸/精英点数倍率配置项、默认 4/2、全关卡键覆盖、优先级、
 // 动态调整与卸载清理（不调用会写 mod_config.ini 的 Activate/SetChoice，避免污染磁盘）。
 // ============================================================================
 using System;
@@ -33,7 +33,7 @@ namespace MagicEdition.Gameplay
 			string prevCustomId = ModLevelRegistry.CurrentLevelId;
 			try
 			{
-				// ---- PM01 配置项注册：Choice 类型、默认档位 6 与 2 ----
+				// ---- PM01 配置项注册：Choice 类型、默认档位 4 与 2 ----
 				ModConfigItem zItem, eItem;
 				bool hasItems = ModConfigRegistry.TryGetItem(MagicPointMultiplierContent.ZombieConfigId, out zItem)
 					&& ModConfigRegistry.TryGetItem(MagicPointMultiplierContent.EliteConfigId, out eItem)
@@ -42,32 +42,32 @@ namespace MagicEdition.Gameplay
 					&& zItem.Options != null && eItem.Options != null
 					&& MagicPointMultiplierContent.DefaultZombieOptionIndex < zItem.Options.Length
 					&& MagicPointMultiplierContent.DefaultEliteOptionIndex < eItem.Options.Length
-					&& zItem.Options[MagicPointMultiplierContent.DefaultZombieOptionIndex] == "6"
+					&& zItem.Options[MagicPointMultiplierContent.DefaultZombieOptionIndex] == "4"
 					&& eItem.Options[MagicPointMultiplierContent.DefaultEliteOptionIndex] == "2";
-				MagicSelfTest.Check("PM01 config choices registered with defaults Z=6 / E=2", hasItems);
+				MagicSelfTest.Check("PM01 config choices registered with defaults Z=4 / E=2", hasItems);
 
-				// ---- PM02 默认 6/2 覆盖冒险 1/50、QuickPlay、小游戏 GameMode 与自定义关卡 Id ----
-				MagicPointMultiplierContent.ApplyMultipliers(6f, 2f);
-				bool adv = ContextMults((int)GameMode.GAMEMODE_ADVENTURE, 1, null, 6f, 2f)
-					&& ContextMults((int)GameMode.GAMEMODE_ADVENTURE, 50, null, 6f, 2f)
-					&& ContextMults((int)GameMode.GAMEMODE_QUICKPLAY_15, 15, null, 6f, 2f);
-				bool mode = ContextMults((int)GameMode.GAMEMODE_CHALLENGE_WAR_AND_PEAS_2, 3, null, 6f, 2f)
-					&& ContextMults((int)GameMode.GAMEMODE_CHALLENGE_BEGHOULED, 1, null, 6f, 2f);
+				// ---- PM02 默认 4/2 覆盖冒险 1/50、QuickPlay、小游戏 GameMode 与自定义关卡 Id ----
+				MagicPointMultiplierContent.ApplyMultipliers(4f, 2f);
+				bool adv = ContextMults((int)GameMode.GAMEMODE_ADVENTURE, 1, null, 4f, 2f)
+					&& ContextMults((int)GameMode.GAMEMODE_ADVENTURE, 50, null, 4f, 2f)
+					&& ContextMults((int)GameMode.GAMEMODE_QUICKPLAY_15, 15, null, 4f, 2f);
+				bool mode = ContextMults((int)GameMode.GAMEMODE_CHALLENGE_WAR_AND_PEAS_2, 3, null, 4f, 2f)
+					&& ContextMults((int)GameMode.GAMEMODE_CHALLENGE_BEGHOULED, 1, null, 4f, 2f);
 				float ez, ee, effE; string mOwner;
 				bool eff = ModLevelRegistry.TryGetEffectivePointMultipliersForContext(
 					(int)GameMode.GAMEMODE_ADVENTURE, 10, null, out ez, out ee, out effE, out mOwner)
-					&& Near(ez, 6f) && Near(ee, 2f) && Near(effE, 12f);
+					&& Near(ez, 4f) && Near(ee, 2f) && Near(effE, 8f);
 				bool customAll = true;
 				int customCount = 0;
 				foreach (ModLevelDefinition def in ModLevelRegistry.AllLevels)
 				{
 					if (def == null || string.IsNullOrEmpty(def.Id)) continue;
 					customCount++;
-					if (!ContextMults((int)GameMode.GAMEMODE_CHALLENGE_BEGHOULED, 2, def.Id, 6f, 2f)) customAll = false;
+					if (!ContextMults((int)GameMode.GAMEMODE_CHALLENGE_BEGHOULED, 2, def.Id, 4f, 2f)) customAll = false;
 				}
 				ModLevelRegistry.CurrentLevelId = null;
-				MagicSelfTest.Check("PM02 Z=6 E=2 covers adventure 1..50 / quickplay / game modes / custom ids (customs="
-					+ customCount + ") and effectiveElite=Z*E=12", adv && mode && eff && customAll);
+				MagicSelfTest.Check("PM02 Z=4 E=2 covers adventure 1..50 / quickplay / game modes / custom ids (customs="
+					+ customCount + ") and effectiveElite=Z*E=8", adv && mode && eff && customAll);
 
 				// ---- PM03 优先级 100：其它 Owner 用优先级 10 设置同关卡时不被顶掉 ----
 				string adv5 = ModLevelSpawnApi.AdventureLevelKey(5);

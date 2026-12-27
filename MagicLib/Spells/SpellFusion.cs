@@ -24,13 +24,20 @@ namespace MagicEdition.Spells
 		/// <summary>是否参与方式一（同一世界对象身上绑定多个法术触发合成；不区分顺序，只看材料多重集是否齐备）。</summary>
 		public bool EnableOnBinding = true;
 		public string OwnerId = string.Empty;
+		/// <summary>
+		/// 可选：方式一合成产物的绑定选项定制钩子。材料绑定选项合并（触发器并集 + 补齐周期）之后、正式绑定产物之前调用，
+		/// 可就地覆盖产物触发方式/周期/最大次数/持久化 Id/施法者与瞄点工厂等（例如产物固定为「每 3s 触发、最多 3 次」，
+		/// 而不沿用材料的时间参数）。方式二（选卡合成）不涉及绑定，不会调用。不参与存档序列化，需在内容初始化时注册配方时提供。
+		/// </summary>
+		public Action<SpellBindingOptions> ProductBindingTweaks;
 
 		public SpellFusionRecipe Clone()
 		{
 			return new SpellFusionRecipe
 			{
 				Id = this.Id, Materials = new List<string>(this.Materials), ResultSpellId = this.ResultSpellId,
-				Ordered = this.Ordered, EnableOnLoadout = this.EnableOnLoadout, EnableOnBinding = this.EnableOnBinding, OwnerId = this.OwnerId
+				Ordered = this.Ordered, EnableOnLoadout = this.EnableOnLoadout, EnableOnBinding = this.EnableOnBinding, OwnerId = this.OwnerId,
+				ProductBindingTweaks = this.ProductBindingTweaks
 			};
 		}
 	}
@@ -528,6 +535,11 @@ namespace MagicEdition.Spells
 							if (opt.Triggers == SpellBindingTriggers.None)
 							{
 								opt.Triggers = SpellBindingTriggers.Interval; opt.IntervalTicks = 120;
+							}
+							if (recipe.ProductBindingTweaks != null)
+							{
+								try { recipe.ProductBindingTweaks(opt); }
+								catch (Exception tweakEx) { SpellLogger.Warn("SpellFusion product binding tweaks isolated (" + recipe.Id + "): " + tweakEx.Message); }
 							}
 							handle = SpellBindings.Bind(board, target, resultDef, opt);
 						}

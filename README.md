@@ -48,7 +48,7 @@ cd 'D:\PlantsVsZombies.NET\DotNETPvZ_DX_PC\bin\Release\netcoreapp3.1'
 .\LAWN.exe --magic-selftest   # 魔法版专项自检
 ```
 
-当前结果：`--mod-verify` PASS，`--magic-selftest` **293 passed, 0 failed**（自检通过
+当前结果：`--mod-verify` PASS，`--magic-selftest` **305 passed, 0 failed**（自检通过
 `MagicLib/Tests/Fixtures/` 中嵌入的历史示例法术夹具运行，不向实际游戏注册任何示例法术）。
 报告输出至 `mod_verify_report.txt` 与 `Mods\魔法版\magic_selftest_report.txt`。
 内容加载有错误时会在启动时自动弹出诊断面板，也可用 **F8** 手动开关。
@@ -537,21 +537,37 @@ ZombieSpellRollModule.SetLevelRule(5, new ZombieSpellRollRule { Probabilities = 
   - 隔离措施：非实战判断放在**宿主 MOD API `ModWaveApi.IsNonGameplayZombie(object)`**（识别 `mFromWave=-2` 关卡预览 / `-3` UI 展示，不含 `-1` 调试刷怪；配套 `GetZombieFromWave` / `IsCutscenePreviewZombie` / `IsUiDisplayZombie` 及 `ModZombieEventArgs`/`ModZombieView`/`ModZombieContext.IsNonGameplayZombie` 便捷属性），不再挂在 `MagicGameplay` 上。`SpellBindings`（拒绝绑定、Tick 清理预览绑定、忽略其事件触发）、`ZombieSpellRollModule`（不抽法术挂接、Tick 跳过清理）、`MagicGameplay`（不派发 zombie_spawned/zombie_damaged/zombie_died、不计击杀档案）、`MagicFactionEnergy`（不发派系能量）、`ZombieSpellStarRenderer`（预览怪头顶不画法术星星）及 `MagicNormalZombieContent` 本体/精英 Behaviour 全部通过该 MOD API 跳过非实战僵尸。
   - **预览转化保留**：`elite_waves`（宿主内置 MOD）对预览/UI 僵尸在 `MayBeElite`/`MustBeElite` 下仍按预览路径做精英转化（转化是故意的，用于提供精英外观预览；不消耗系统1队列/预算；`MustNotBeElite` 跳过预览转化），但 `RunPostSpawnHooks` 对非实战僵尸直接跳过，不触发挂法术等玩法后处理。
   - 瞄点兜底加固：`OriginOf` 仅在 `Aim.Valid` 时采用瞄点行列；raw 僵尸在草坪右侧外时回退最右列而非第 0 列；既无 caster 位置又无有效瞄点时返回 `Valid=false`，`SummonAt` 直接取消召唤，绝不落到 `(0,0)`。
-- **自检**：`Gameplay/MagicNormalZombieContentSelfTest.cs` 提供 NZ01–NZ14（NZ01–NZ07 覆盖临界锁血 90/270、发呆期伤害免疫、实体 KV 存档/读档恢复、300t 后交回原版死亡并清 KV、法术/配方/状态/4 个原型注册、两种精英全局兜底允许；NZ08 验证精英1/2 随机抽取规则（精英1 抽 3、精英2 抽 2、候选池排除 `僵尸闹市`、系统 1 预算为 0 时仍完整抽取）、`OnSpawn` 不再固定绑定、定时召唤间隔仍为 600t；NZ09/NZ09b 验证死亡僵尸瞄点解析为原 `(3,4)` 而非第 0 列、召唤物进入原版出土阶段 150t；NZ10 验证燃烧植物特效列表、火苗多边形与状态移除清理；NZ11 验证预览/UI 僵尸全链路隔离且模拟预览清理死亡不召唤；NZ12 验证无 caster 且 `Aim.None` 时取消召唤不落到 `(0,0)`；NZ06b 验证召唤小鬼为原版 `ZOMBIE_IMP`、无自定义原型/`Behaviour`/普通僵尸特性且普通与精英保留特性，并校验 `SpawnVanillaZombieAt` 非精英路径与非法类型拒绝；NZ13 验证普通僵尸/小鬼/召唤原型抽取池为空，普通僵尸经真实 `elite_waves` PostSpawn 钩子不会获得法术或星星，精英1/2 经同一钩子分别随机抽中 3/2 个法术并生成对应 3/2 颗星星、动态绑定触发方式正确、经真实 `SpellFusion.ProcessBoardBindings` 不会被合成为 `僵尸闹市`；NZ14 验证 `MayBeElite=0/MustBeElite=1/MustNotBeElite=2` 枚举、事件参数默认值与可写、`OnSpawning` 订阅/释放）。`elite_waves` 算法自检包含 `ModWaveApi` 识别、`PostSpawnHooks` 拦截与系统2强制精英无视概率并保留基底/行限制断言（26 passed）；宿主 `ModLevelEliteSelfTest` 包含 `ModWaveApi` 非实战识别与三态策略事件传递/回写断言。DX 与 GL `--mod-verify` 宿主总报告均为 **PASS**（MOD 加载 10 成功 / 0 失败，注入动态桥自检通过，宿主 Board/Profile 事件自检 14 passed / 0 failed），魔法版自检 **293 passed / 0 failed**。
+- **自检**：`Gameplay/MagicNormalZombieContentSelfTest.cs` 提供 NZ01–NZ14（NZ01–NZ07 覆盖临界锁血 90/270、发呆期伤害免疫、实体 KV 存档/读档恢复、300t 后交回原版死亡并清 KV、法术/配方/状态/4 个原型注册、两种精英全局兜底允许；NZ08 验证精英1/2 随机抽取规则（精英1 抽 3、精英2 抽 2、候选池排除 `僵尸闹市`、系统 1 预算为 0 时仍完整抽取）、`OnSpawn` 不再固定绑定、定时召唤间隔仍为 600t；NZ09/NZ09b 验证死亡僵尸瞄点解析为原 `(3,4)` 而非第 0 列、召唤物进入原版出土阶段 150t；NZ10 验证燃烧植物特效列表、火苗多边形与状态移除清理；NZ11 验证预览/UI 僵尸全链路隔离且模拟预览清理死亡不召唤；NZ12 验证无 caster 且 `Aim.None` 时取消召唤不落到 `(0,0)`；NZ06b 验证召唤小鬼为原版 `ZOMBIE_IMP`、无自定义原型/`Behaviour`/普通僵尸特性且普通与精英保留特性，并校验 `SpawnVanillaZombieAt` 非精英路径与非法类型拒绝；NZ13 验证普通僵尸/小鬼/召唤原型抽取池为空，普通僵尸经真实 `elite_waves` PostSpawn 钩子不会获得法术或星星，精英1/2 经同一钩子分别随机抽中 3/2 个法术并生成对应 3/2 颗星星、动态绑定触发方式正确、经真实 `SpellFusion.ProcessBoardBindings` 不会被合成为 `僵尸闹市`；NZ14 验证 `MayBeElite=0/MustBeElite=1/MustNotBeElite=2` 枚举、事件参数默认值与可写、`OnSpawning` 订阅/释放）。`elite_waves` 算法自检包含 `ModWaveApi` 识别、`PostSpawnHooks` 拦截与系统2强制精英无视概率并保留基底/行限制断言（26 passed）；宿主 `ModLevelEliteSelfTest` 包含 `ModWaveApi` 非实战识别与三态策略事件传递/回写断言。DX 与 GL `--mod-verify` 宿主总报告均为 **PASS**（MOD 加载 10 成功 / 0 失败，注入动态桥自检通过，宿主 Board/Profile 事件自检 14 passed / 0 failed），魔法版自检 **305 passed / 0 failed**。
 
 ### 6.10 全关卡僵尸/精英点数倍率（内容侧 `MagicPointMultiplierContent`）
 
 位于 `Gameplay/MagicPointMultiplierContent.cs`（`MagicEdition.dll`），完全基于宿主 `ModConfigRegistry` 与 `ModLevelRegistry.RegisterPointMultipliers` API，**不修改宿主 MOD 系统或 MagicLib**。
 
 - **菜单调整与持久化**：在游戏 MOD 菜单（F9 / modMenu）→ 魔法版（`magic_edition`）→ 配置段提供两个 Choice 配置项，点击循环切换，自动写入该 MOD 实际目录的 `mod_config.ini`（本仓库部署目录为 `Mods/魔法版/mod_config.ini`；宿主 `ModConfigRegistry` 已改为优先经 `ModLoader.GetModDirectory(ownerId)` 解析实际目录，避免在 `Mods/magic_edition` 生成只含配置文件的幻影目录而被 MOD 加载器误报为损坏 MOD）：
-  - `magic_global_zombie_points_multiplier`（「全关卡僵尸点数倍率」）：选项 `1/2/3/4/5/6/8/10/12/20`，**默认 6**。
+  - `magic_global_zombie_points_multiplier`（「全关卡僵尸点数倍率」）：选项 `1/2/3/4/5/6/8/10/12/20`，**默认 4**。
   - `magic_global_elite_points_multiplier`（「全关卡精英点数倍率(独立)」）：选项 `0/0.5/1/1.5/2/3/4/6/8`，**默认 2**。
-- **倍率语义（与宿主/elite_waves 一致）**：Z 缩放每波僵尸点数预算；`elite_waves` 系统1先用已乘 Z 的波次点数按比例算出 `rawElitePoints`，再乘 E，故**相对原版波预算的精英总预算倍率 = Z × E**（默认 `6 × 2 = 12`），E 是相对「缩放后僵尸点」的独立倍率。
+- **倍率语义（与宿主/elite_waves 一致）**：Z 缩放每波僵尸点数预算；`elite_waves` 系统1先用已乘 Z 的波次点数按比例算出 `rawElitePoints`，再乘 E，故**相对原版波预算的精英总预算倍率 = Z × E**（默认 `4 × 2 = 8`），E 是相对「缩放后僵尸点」的独立倍率。
 - **全关卡覆盖**：宿主倍率键不支持通配符，而解析顺序为「自定义关卡 Id > `pvz:adventure:<1..50>` > `pvz:mode:<GameMode>`」。本模块统一为所有 `GameMode` 枚举键、冒险/QuickPlay 1–50 关号键、`ModLevelRegistry.AllLevels` 全部自定义关卡 Id（含其它 MOD 关卡）注册 `priority = 100` 的倍率，并在 `LevelStarted` 时补齐当前棋盘精确键与新注册自定义关卡 Id；卸载时清除本 MOD 全部倍率项并解除事件订阅。
 - **生效时机**：普通僵尸波预算在关卡 `InitLevel` → `PickZombieWaves` 时规划，菜单改动对**后续进入或重开的关卡**完整生效（同时刷新当前棋盘缓存的倍率字段）。「我是僵尸」模式精英系统本身由 `elite_waves` 排除。
-- **自检**：`Gameplay/MagicPointMultiplierSelfTest.cs` 提供 PM01–PM04（配置项默认值、全关卡上下文解析与 effectiveElite=12、优先级覆盖、清理与重应用）。无头 `--mod-verify` 下启动不预写全局倍率表，自检结束清空注册项，避免干扰宿主点数倍率单测；正常游戏启动立即按菜单值全局生效。
+- **自检**：`Gameplay/MagicPointMultiplierSelfTest.cs` 提供 PM01–PM04（配置项默认值、全关卡上下文解析与 effectiveElite=8、优先级覆盖、清理与重应用）。无头 `--mod-verify` 下启动不预写全局倍率表，自检结束清空注册项，避免干扰宿主点数倍率单测；正常游戏启动立即按菜单值全局生效。
 
-### 6.11 卸载与热重载
+### 6.11 设计文档「路障僵尸」内容侧实现（`MagicRoadblockZombieContent`）
+
+位于内容工程 `Gameplay/MagicRoadblockZombieContent.cs`（`MagicEdition.dll`，namespace `MagicEdition.Gameplay`），在 `MagicMod.OnModLoaded` 中初始化、`OnModUnloading` 中回收。全部内容通过宿主 `ModZombieBehaviour` / `ModContentRegistry` / `ModStatusRegistry` / `ModWorldRenderOrderApi` 与 MagicLib `SpellBindings` / `SpellFusion` / `ZombieSpellRollModule` 实现，**全部法术只进入抽取池，没有固定绑定**。
+
+- **本体与三只精英**：原版路障 `ZOMBIE_TRAFFIC_CONE` 注册 `RoadblockZombieBehaviour`（本体速度 ×2，基准速度写入实体 KV，重复 `OnSpawn`/读档重建不叠乘）；精英1（点数 **1**、权重 1000、淡灰 tint `200,200,200`、速度 ×1.5、本体 270/帽 370）、精英2（点数 **2**、权重 500、亮白 tint `255,255,255`、速度 ×3、本体 270/帽 370）、精英3（点数 **3**、权重 50、几乎透明 tint alpha **40**、速度 ×8、本体 **540**、帽 **740**）。三只精英均 `BaseZombieType=ZOMBIE_TRAFFIC_CONE`、原生路障帽（`OriginalHelmType=HELMType.HELMTYPE_TRAFFIC_CONE`），并通过 `EliteWavesApi.RegisterDefaultAllowed(Elite1Id, Elite2Id, Elite3Id)` 注册为全关卡默认允许出怪（`Shutdown` 按 Owner 清理）。
+- **法术（全部僵尸被动、无消耗）**：
+  - `风行`（风，权重 0.8，法强 1.5）：Interval 20t；倍率 `x = 2^(1 - t/3000)`（`t` = 施法路障入场后的 ticks）；每次刷新对以自身为中心的 3×3 圆形范围（碰撞箱判定、不含自身）内其他僵尸写入风环贡献；多只风行重叠**取最高倍率不叠乘**；受影响僵尸显示风环特效。
+  - `呼风`（风，权重 1，法强 1）：Interval 500t、最多 3 次；只影响施法者同行且位于其前方约 1 格宽区域内的其他僵尸，使其前进 1 格（80 设计像素）并播放阵风特效。
+  - `呼风速行`（综合，权重 0.5，法强由配方自动推断 2.25）：`风行 + 呼风` 合成产物（绑定合成与选择页合成都启用；`ProductBindingTweaks` 固定 Interval 300t、最多 3 次、`PersistId`）；每次使 3×3 圆内全部僵尸（含自身）前进 1 格并共享本次加速 3s，第 1/2/3 次分别为 3×/2×/1.5×；第 3 次施法后自身直接死亡（先移除自身全部绑定、无视防具与锁血、不触发亡语）。
+  - `吹飞`（风，权重 1，法强 2）：条件轮询（10t）检测正在啃咬植物；触发后吹飞被啃植物所在格及同列上下各 1 格（最多 3 株）并播放特效，随后自身获得 `magic_edition:roadblock_chuifei_slow`（速度 ×0.25）且法术失效（MaxCasts=1）；被吹飞植物直接置 `mPlantHealth=0` 与 `mDead=true`，不走 `Plant.Die`、不触发 `PlantDied`。
+  - `穿梭`（空间，权重 1，法强 2）：条件轮询检测前方接触植物；触发后越过该植物约 45px，每次越过后 3s（300t）冷却，且梭行因子 ×0.8（可累计，最低 0.05，存实体 KV）；最终速度倍率 = `clamp(max(1, max(风环, 共享)) × 梭行因子, 1, 4)`。
+- **抽取池**：路障本体原版类型规则为空列表（不抽）；精英1 池 = `风行` + `呼风`，精英2 池 = `穿梭`，精英3 池 = `吹飞`；`呼风速行` 不进池（仅合成）。全部走默认链式概率与费用倍率；抽中后由 `ZombieSpellRollModule.RegisterSpellAttachment` 动态绑定（含读档持久化工厂预注册）。
+- **状态与特效**：`magic_edition:roadblock_wind_speed`（Target Zombie、Duration 30t、Refresh、`SpeedMultiplierResolver=EvaluateSpeedFactor`）统一承载风环与共享加速（取最高不叠乘）；`magic_edition:roadblock_chuifei_slow`（速度 ×0.25）承载吹飞减速。世界空间顶层回调 `roadblock_wind_fx` 绘制风环（双层椭圆弧 + 顶部小风旋线，随 tick 旋转）与阵风特效，纯视觉不落存档。
+- **伴随的宿主 / MagicLib 扩展**：宿主 `ModZombieArchetypeDefinition.TintA`（默认 255）→ `Zombie.mModTintA`，`DrawReanim` 按 `mModTintA/255` 乘 alpha 实现真半透明；原生防具支持 `HELMType_TRAFFIC_CONE`（`ApplyNativeArmorOnArchetype` 在 `mHelmMaxHealth != OriginalHelmHealth` 时重置帽血量，`RestoreNativeArmorAfterLoad` / `ApplyNativeArmorVisuals` / `MaintainNativeArmorVisuals` 支持 CONE1/2/3 与 `anim_cone`/`anim_hair` 轨道）；MagicLib `SpellFusionRecipe.ProductBindingTweaks` 在 `ProcessBoardBindings` 创建产物绑定前调整选项。
+- **自检**：`Gameplay/MagicRoadblockZombieContentSelfTest.cs` 提供 RB01–RB11（原型数值/点数/权重/倍速/血量/透明 alpha/默认允许池；五法术属性；抽取池与点数消费；本体 ×2 速去重；精英3 原型应用；风行范围/取最高/衰减/到期/风环；呼风范围与次数；吹飞三株/不触发 `PlantDied`/减速/失效；穿梭越车/冷却/梭行因子；合成产物 300t×3 次与自杀不触发亡语；真实 `elite_waves` PostSpawn 随机抽取绑定与法术星星数）。DX 与 GL `--mod-verify` 均 PASS，魔法版自检 **305 passed, 0 failed**。
+
+### 6.12 卸载与热重载
 
 `MagicMod.OnModUnloading` 清空运行时、UI、自动施法、拦截器、反应、注册表与资源；
 `ModEvents.ModUnloading` 按 Owner 清理其他 MOD 注册的拦截器、反应规则、法术定义、
