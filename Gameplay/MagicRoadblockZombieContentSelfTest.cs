@@ -190,7 +190,7 @@ namespace MagicEdition.Gameplay
 				+ " fxCost=" + (dFx != null && dFx.Cost != null ? dFx.Cost.GetType().Name : "null") + " fxOwner=" + (dFx != null ? dFx.OwnerId : "null");
 			MagicSelfTest.Check("RB02 5 spells registered: fengxing(weight0.8/power1.5/wind), hufeng(1/1/wind), hufeng_suxing(0.5/inferred2.25/comprehensive fusion product), chuifei(1/2/wind), chuansuo(1/2/space); zombie passive no cost [" + rb02Diag + "]", rb02);
 
-			// ---- RB03 抽取池：非精英路障也抽风/空间四法术；精英池保持各自专属，费用按法强累计 ----
+			// ---- RB03 抽取池：路障本体保持不抽；精英1=风行+呼风、精英2=穿梭、精英3=吹飞，费用按法强逐次累计 ----
 			ZombieSpellRollRule ruleVanilla = ZombieSpellRollModule.ResolveEffectiveRule(null, (int)ZombieType.ZOMBIE_TRAFFIC_CONE, 0);
 			ZombieSpellRollRule rule1 = ZombieSpellRollModule.ResolveEffectiveRule(null, (int)ZombieType.ZOMBIE_TRAFFIC_CONE, a1);
 			ZombieSpellRollRule rule2 = ZombieSpellRollModule.ResolveEffectiveRule(null, (int)ZombieType.ZOMBIE_TRAFFIC_CONE, a2);
@@ -204,10 +204,7 @@ namespace MagicEdition.Gameplay
 			List<SpellDefinition> draw1b = ZombieSpellRollModule.RollSpells(rule1, 1, 4, true, () => 0.99, out spent1b);
 			List<SpellDefinition> draw2a = ZombieSpellRollModule.RollSpells(rule2, 2, 4, true, () => 0.0, out spent2a);
 			List<SpellDefinition> draw3a = ZombieSpellRollModule.RollSpells(rule3, 3, 8, true, () => 0.0, out spent3a);
-			string[] vanillaIds = new[] { MagicRoadblockZombieContent.SpellFengxing, MagicRoadblockZombieContent.SpellHufeng, MagicRoadblockZombieContent.SpellChuansuo, MagicRoadblockZombieContent.SpellChuifei };
-			bool rb03 = ruleVanilla != null && ruleVanilla.Spells != null && ruleVanilla.Spells.Count == vanillaIds.Length
-				&& vanillaIds.All(id => ruleVanilla.Spells.Any(s => string.Equals(s.SpellId, id, StringComparison.OrdinalIgnoreCase)))
-				&& ruleVanilla.Spells.All(s => !string.Equals(s.SpellId, MagicRoadblockZombieContent.SpellHufengSuXing, StringComparison.OrdinalIgnoreCase))
+			bool rb03 = ruleVanilla != null && ruleVanilla.Spells != null && ruleVanilla.Spells.Count == 0
 				&& poolOk(rule1, new[] { MagicRoadblockZombieContent.SpellFengxing, MagicRoadblockZombieContent.SpellHufeng })
 				&& poolOk(rule2, new[] { MagicRoadblockZombieContent.SpellChuansuo })
 				&& poolOk(rule3, new[] { MagicRoadblockZombieContent.SpellChuifei })
@@ -215,7 +212,7 @@ namespace MagicEdition.Gameplay
 				&& draw1b.Count == 1 && spent1b == (draw1b[0].Id == MagicRoadblockZombieContent.SpellFengxing ? 2 : 1)
 				&& draw2a.Count == 1 && string.Equals(draw2a[0].Id, MagicRoadblockZombieContent.SpellChuansuo, StringComparison.OrdinalIgnoreCase) && spent2a == 4
 				&& draw3a.Count == 1 && string.Equals(draw3a[0].Id, MagicRoadblockZombieContent.SpellChuifei, StringComparison.OrdinalIgnoreCase) && spent3a == 6;
-			MagicSelfTest.Check("RB03 spell draw pools: non-elite roadblock draws [fengxing,hufeng,chuansuo,chuifei], fusion product excluded; elites keep own pools; power costs accumulate: elite1 two spells total4 (fengxing1.5 first cost2 + hufeng second2, or reverse1+3), elite2 chuansuo power2 base2 cost4, elite3 chuifei power2 base3 cost6", rb03);
+			MagicSelfTest.Check("RB03 spell draw pools: vanilla roadblock remains no roll; elite1=[fengxing,hufeng], elite2=[chuansuo], elite3=[chuifei]; power costs accumulate: elite1 two spells total4 (fengxing1.5/hufeng1), elite2 chuansuo power2 base2 cost4, elite3 chuifei power2 base3 cost6", rb03);
 
 			// ---- RB04 路障本体 2 倍速（重复 OnSpawn/读档重建不叠乘） ----
 			bool rb04 = false;
@@ -587,7 +584,7 @@ namespace MagicEdition.Gameplay
 			}
 			MagicSelfTest.Check("RB10 hufeng+suxing fusion product: interval 300t max 3 casts, each cast moves 3x3 circle (incl self) 1 cell and shares buff 3x/2x/1.5x for 3s, self dies after 3rd ignoring armor with no deathrattle fired [" + rb10Diag + "]", rb10a && rb10b && rb10c);
 
-			// ---- RB11 抽取->挂载真实链路：elite_waves PostSpawn 钩子给普通/精英路障随机抽法术并动态绑定（无固定绑定）；非精英也抽 ----
+			// ---- RB11 抽取->挂载真实链路：elite_waves PostSpawn 钩子给路障精英随机抽法术并动态绑定（无固定绑定）；普通路障不抽 ----
 			bool rb11 = false;
 			string rb11Diag = "";
 			Type ctxT = FindPostSpawnContextType();
@@ -601,12 +598,8 @@ namespace MagicEdition.Gameplay
 					object van = MagicSelfTest.AddZombie(b11, 270, 2, 300f, 200f, 9970);
 					ZombieSpellRollModule.OnEliteWavesPostSpawn(MakePostSpawnContext(ctxT, b11, van, 0, 2, (int)ZombieType.ZOMBIE_TRAFFIC_CONE));
 					int vanHeld = ZombieSpellRollModule.GetHeldSpells(b11, van).Count;
-					List<SpellDefinition> heldVan = ZombieSpellRollModule.GetHeldSpells(b11, van);
-					bool vanOk = vanHeld >= 1 && vanHeld <= 4
-						&& heldVan.All(d => d.Id == MagicRoadblockZombieContent.SpellFengxing || d.Id == MagicRoadblockZombieContent.SpellHufeng
-							|| d.Id == MagicRoadblockZombieContent.SpellChuansuo || d.Id == MagicRoadblockZombieContent.SpellChuifei)
-						&& heldVan.All(d => BindingOf(b11, van, d.Id) != null);
-					// 保留非精英路障的抽取槽与绑定，继续验证它和后续精英的星星标记都会出现在同一棋盘。
+					ZombieSpellRollModule.ClearBoard(b11);
+					SpellBindings.ClearBoard(b11);
 
 					object ez1 = MagicSelfTest.AddZombie(b11, 270, 1, 300f, 100f, 9971);
 					Set(ez1, "mModZombieDefId", a1);
@@ -631,13 +624,12 @@ namespace MagicEdition.Gameplay
 						&& BindingOf(b11, ez3, MagicRoadblockZombieContent.SpellChuifei) != null;
 
 					var stars = ZombieSpellStarRenderer.BuildMarkers(b11);
-					rb11 = vanOk && e1Ok && e2Ok && e3Ok && stars.Count == (heldVan.Count + held1.Count + held2.Count + held3.Count);
-					rb11Diag = "vanHeld=" + vanHeld + "/" + vanOk + " held1=" + held1.Count + " e1=" + e1Ok + " e2=" + e2Ok + " e3=" + e3Ok + " stars=" + stars.Count
-						+ " vanSpells=[" + string.Join(",", heldVan.Select(d => d.Id).ToArray()) + "] starSpells=[" + string.Join(",", stars.Select(m => m.SpellId).ToArray()) + "]";
+					rb11 = vanHeld == 0 && e1Ok && e2Ok && e3Ok && stars.Count == (held1.Count + held2.Count + held3.Count);
+					rb11Diag = "vanHeld=" + vanHeld + " held1=" + held1.Count + " e1=" + e1Ok + " e2=" + e2Ok + " e3=" + e3Ok + " stars=" + stars.Count;
 				}
 				finally { SpellBindings.ClearBoard(b11); ZombieSpellRollModule.ClearBoard(b11); }
 			}
-			MagicSelfTest.Check("RB11 real elite_waves PostSpawn roll->attach: non-elite roadblock draws 1-4 of [fengxing,hufeng,chuansuo,chuifei], elite1 draws 1-2 of [fengxing,hufeng], elite2=chuansuo, elite3=chuifei, all dynamically bound with star markers [" + rb11Diag + "]", rb11);
+			MagicSelfTest.Check("RB11 real elite_waves PostSpawn roll->attach for roadblock elites: vanilla roadblock no spells, elite1 draws 1-2 of [fengxing,hufeng], elite2=chuansuo, elite3=chuifei, all dynamically bound with star markers (no fixed pretzel) [" + rb11Diag + "]", rb11);
 		}
 	}
 

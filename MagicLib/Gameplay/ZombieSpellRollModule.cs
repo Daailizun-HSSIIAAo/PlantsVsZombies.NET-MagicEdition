@@ -99,11 +99,12 @@ namespace MagicEdition.Gameplay
 	/// 精英/僵尸抽法术子模块（位于 MagicLib，不修改全局僵尸原型定义，只作用于 elite_waves 出怪时抽中的这一只僵尸实例）：
 	/// 通过反射挂接 EliteWaves.EliteWavesPostSpawnHooks：
 	/// - 系统 1（SystemKind=1）：按 链式概率 + 权重 + 不重复 抽取；每次抽中单独计费：当次费用 = ceil(基础点数 × 该法术法强 Power × 当次抽取倍率)，多次抽中累加。
-	///   基础点数：已转化精英取 ElitePoints（转化时已扣原消耗）；非精英/普通僵尸取该原型的 ZombiePoints 或原版动态点数；普通与精英都可抽取。
-	///   系统1每次倍率默认 1、1.5、2.25、3.375、5.0625……（CostMultipliers 可逐次覆盖）。容量上限 = 已扣的精英原消耗 + 本波剩余预算。
-	///   单次费用超过当前剩余容量的候选法术会被过滤；选中后累计真实费用，钩子返回 totalSpent - 已扣精英原消耗（不小于0），由 elite_waves 从本波预算扣除。
-	///   因此法强>1的高强度法术会真实提高精英点数/僵尸点数的法术消耗；已转化精英即便法强<1也不会退回转化时已扣的原消耗。
-	/// - 系统 2（SystemKind=2，含系统1下非预定动态怪）：直接临时抽取（链式概率 + 权重 + 不重复），不考虑精英点数、不校验也不扣除预算；
+	///   基础点数：已转化精英取 ElitePoints（转化时已扣原消耗）；显式配置规则的非精英取该原型的 ZombiePoints 或原版动态点数。已有普通/小鬼/路障默认不抽取，只有外部规则启用才走此路径。
+	///   系统1每次倍率默认 1、1.5、2.25、3.375、5.0625……（CostMultipliers 可逐次覆盖）。
+	///   已转化精英的容量 = 已扣精英原消耗 + RemainingBudget（精英点数），钩子返回 totalSpent - 已扣原消耗，由宿主继续扣精英点数。
+	///   非精英的容量 = RemainingZombieBudget（僵尸点数），其累计 totalSpent 写入 ZombiePointsSpent，由宿主从僵尸点数扣除，钩子返回值0、不占精英点数。
+	///   单次费用超过当前剩余容量的候选法术会被过滤；因此法强>1会真实提高对应点数的法术消耗。已转化精英即便法强<1也不会退回转化时已扣的原消耗。
+	/// - 系统 2（SystemKind=2，含系统1下非预定动态怪）：直接临时抽取（链式概率 + 权重 + 不重复），不考虑精英点数/僵尸点数、不校验也不扣除两类预算；
 	/// 抽中的法术绑定到这只僵尸实例身上定时自动施放（阵营 Zombie）；费用消耗与能否支付完全按法术自身 Cost 设计处理，本模块不做任何豁免。
 	/// </summary>
 	public static class ZombieSpellRollModule
@@ -150,7 +151,7 @@ namespace MagicEdition.Gameplay
 		private static readonly Random sRandom = new Random();
 		private static IDisposable sHookHandle;
 		private static Type sContextType;
-		private static PropertyInfo sPropBoard, sPropZombie, sPropWave, sPropSystemKind, sPropConverted, sPropBaseType, sPropInitialArchetype, sPropFinalArchetype, sPropRemaining;
+		private static PropertyInfo sPropBoard, sPropZombie, sPropWave, sPropSystemKind, sPropConverted, sPropBaseType, sPropInitialArchetype, sPropFinalArchetype, sPropRemaining, sPropRemainingZombie, sPropZombieSpent;
 		private static Func<object, int> sHookCallback;
 
 		public static bool IsHookRegistered { get { return sHookHandle != null; } }
@@ -493,6 +494,7 @@ namespace MagicEdition.Gameplay
 			sPropConverted = t.GetProperty("ConvertedToElite");
 			sPropInitialArchetype = t.GetProperty("InitialArchetypeId");
 			sPropFinalArchetype = t.GetProperty("FinalArchetypeId"); sPropRemaining = t.GetProperty("RemainingBudget");
+			sPropRemainingZombie = t.GetProperty("RemainingZombieBudget"); sPropZombieSpent = t.GetProperty("ZombiePointsSpent");
 			sContextType = t;
 		}
 
@@ -523,22 +525,32 @@ namespace MagicEdition.Gameplay
 
 				int basePoints = ResolveBasePoints(board, wave, baseType, currentArch);
 				// elite_waves 系统1 在 RunPostSpawnHooks 之前已按精英 ElitePoints 扣过「原消耗」。本模块以该原消耗作为已转化精英的基础点数；
-				// 未转化的普通/非精英僵尸没有已扣原消耗，则以 ZombiePoints（或原版点数）为基础。
-				// 每抽中一个法术按 ceil(基础点数 × 该法术 Power × 当次倍率) 累计；把已扣原消耗加回容量上限后，
-				// 返回 totalSpent - originalPaid（>=0）作为额外消耗，宿主净扣 = 已扣原消耗 + 额外消耗。
+				// 未转化的普通/非精英僵尸没有已扣原消耗，则以 ZombiePoints（或原版点数）为基础，从独立的僵尸点数预算扣除，不占精英点数。
+				// 每抽中一个法术按 ceil(基础点数 × 该法术 Power × 当次倍率) 累计。
 				int originalPaid = 0;
 				if (useBudget && converted && finalArch > 0)
 				{
 					try { originalPaid = Math.Max(0, ModContentRegistry.GetElitePoints(finalArch, board, wave)); } catch { originalPaid = 0; }
 				}
 				int costBase = originalPaid > 0 ? originalPaid : basePoints;
-				int totalAllowance = (int)Math.Min(int.MaxValue, (long)Math.Max(0, remaining) + originalPaid);
+				bool chargeElitePoints = useBudget && originalPaid > 0;
+				bool chargeZombiePoints = useBudget && !chargeElitePoints;
+				int remainingZombie = chargeZombiePoints && sPropRemainingZombie != null ? Math.Max(0, Convert.ToInt32(sPropRemainingZombie.GetValue(ctxObj, null))) : 0;
+				int totalAllowance = chargeElitePoints
+					? (int)Math.Min(int.MaxValue, (long)Math.Max(0, remaining) + originalPaid)
+					: remainingZombie;
 				int totalSpent;
 				List<SpellDefinition> rolled = RollSpells(rule, costBase, totalAllowance, useBudget, DefaultNextUnit, out totalSpent);
 				if (rolled.Count > 0) AttachSpellsToZombie(board, zombie, rolled, rule.CastIntervalTicks ?? 180);
 
-				if (!useBudget) return 0; // 系统2不考虑精英点数、不扣预算
-				// 普通/未转化精英 originalPaid=0，返回完整累计法术消耗；已转化精英只返回超出已扣 ElitePoints 的差额，不重复扣原消耗、也不为低于原消耗的情况退款。
+				if (!useBudget) return 0; // 系统2不考虑点数、不扣预算
+				if (chargeZombiePoints)
+				{
+					// 非精英：从僵尸点数侧扣除本次累计法术消耗，返回0表示不占精英点数预算。
+					if (sPropZombieSpent != null && totalSpent > 0) sPropZombieSpent.SetValue(ctxObj, totalSpent, null);
+					return 0;
+				}
+				// 已转化精英只返回超出已扣 ElitePoints 的差额，不重复扣原消耗、也不为低于原消耗的情况退款。
 				return Math.Max(0, totalSpent - originalPaid);
 			}
 			catch (Exception ex)

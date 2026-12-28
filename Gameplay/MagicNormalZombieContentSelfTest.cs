@@ -241,7 +241,7 @@ namespace MagicEdition.Gameplay
 				List<SpellDefinition> draw2a = ZombieSpellRollModule.RollSpells(rule2, 2, 4, true, () => 0.0, out spent2a);
 				List<SpellDefinition> draw2b = ZombieSpellRollModule.RollSpells(rule2, 2, 4, true, () => 0.99, out spent2b);
 				// 计费口径：每次抽取 = ceil(基础点数 × 该法术法强 × 当次倍率)，逐次累计。
-				// 精英1基础1：尸界唤生1.0、小鬼闹市1.5；抽1个时费用按实际抽中为1或2；抽2个时累计 ceil(1×1)+ceil(1×1.5×1.5) 或 ceil(1×1.5)+ceil(1×1×1.5) = 1+3=4 或 2+2=4。
+				// 精英1基础1：尸界唤生1.0、小鬼闹市1.5；抽1个时费用按实际抽中为1或2；抽2个时累计为1+3=4或2+2=4。
 				// 精英2基础2：点火1.2，单抽 ceil(2×1.2)=3。
 				bool draw1Ok = draw1a.Count == 2 && draw1a.Select(d => d.Id).Distinct(StringComparer.OrdinalIgnoreCase).Count() == 2
 					&& draw1a.All(d => d.Id == MagicNormalZombieContent.SpellSummonNormal || d.Id == MagicNormalZombieContent.SpellImpMarket)
@@ -431,13 +431,10 @@ namespace MagicEdition.Gameplay
 				MagicSelfTest.Check("NZ12b deathrattle real binding cast resolves dead zombie origin via bound raw caster even after Targeting=None clears aim [attached=" + deathAttached + " fired=" + deathFired + " ok=" + deathCastOk + " trigger=" + deathTriggerOk + " origin=" + deathRow + "," + deathCol + "]",
 					deathAttached && deathCastOk && deathFired && deathTriggerOk && deathOriginOk && deathRow == 3 && deathCol == 4);
 
-				// ---- NZ13 非精英普通/小鬼也可经真实 elite_waves PostSpawn 钩子抽取法术；精英池保持专属配置，动态绑定并生成星星 ----
-				string[] normalIds = new[] { MagicNormalZombieContent.SpellSummonNormal, MagicNormalZombieContent.SpellImpMarket, MagicNormalZombieContent.SpellIgnite };
-				Func<ZombieSpellRollRule, bool> normalPoolOk = r => r != null && r.Spells != null && r.Spells.Count == normalIds.Length
-					&& normalIds.All(id => r.Spells.Any(s => string.Equals(s.SpellId, id, StringComparison.OrdinalIgnoreCase)));
-				bool normalPoolReady = normalPoolOk(ZombieSpellRollModule.ResolveEffectiveRule(null, (int)ZombieType.ZOMBIE_NORMAL, 0))
-					&& normalPoolOk(ZombieSpellRollModule.ResolveEffectiveRule(null, (int)ZombieType.ZOMBIE_IMP, 0))
-					&& normalPoolOk(ZombieSpellRollModule.ResolveEffectiveRule(null, (int)ZombieType.ZOMBIE_IMP, ModContentRegistry.GetZombieArchetypeId(MagicNormalZombieContent.SummonedNormalId)))
+				// ---- NZ13 普通僵尸不抽取法术；精英经真实 elite_waves PostSpawn 钩子随机抽取并动态绑定，生成对应星星标记 ----
+				bool normalPoolEmpty = ZombieSpellRollModule.ResolveEffectiveRule(null, (int)ZombieType.ZOMBIE_NORMAL, 0).Spells.Count == 0
+					&& ZombieSpellRollModule.ResolveEffectiveRule(null, (int)ZombieType.ZOMBIE_IMP, 0).Spells.Count == 0
+					&& ZombieSpellRollModule.ResolveEffectiveRule(null, (int)ZombieType.ZOMBIE_IMP, ModContentRegistry.GetZombieArchetypeId(MagicNormalZombieContent.SummonedNormalId)).Spells.Count == 0
 					&& ZombieSpellRollModule.ResolveEffectiveRule(null, (int)ZombieType.ZOMBIE_NORMAL, ModContentRegistry.GetZombieArchetypeId(MagicNormalZombieContent.SummonedEliteId)).Spells.Count == 0;
 				Type hooksT = null;
 				foreach (Assembly asm in AppDomain.CurrentDomain.GetAssemblies())
@@ -446,7 +443,7 @@ namespace MagicEdition.Gameplay
 					if (hooksT != null) break;
 				}
 				Type ctxT = hooksT != null ? hooksT.Assembly.GetType("EliteWaves.EliteWavesPostSpawnContext", false) : null;
-				bool normalRolled = false;
+				bool normalNoRoll = false;
 				bool elite1Ok = false, elite2Ok = false;
 				int markerCount = 0, markerCount2 = 0;
 				int normalHeld = -1, eliteHeld = -1, elite2Held = -1;
@@ -460,8 +457,7 @@ namespace MagicEdition.Gameplay
 						int ret = ZombieSpellRollModule.OnEliteWavesPostSpawn(MakePostSpawnContext(ctxT, board3, lz, 0, 2));
 						normalHeld = ZombieSpellRollModule.GetHeldSpells(board3, lz).Count;
 						var normalMarkers = ZombieSpellStarRenderer.BuildMarkers(board3);
-						normalRolled = ret == 0 && normalHeld >= 1 && normalHeld <= 3 && normalMarkers.Count == normalHeld
-							&& normalMarkers.All(m => normalIds.Any(id => string.Equals(id, m.SpellId, StringComparison.OrdinalIgnoreCase)));
+						normalNoRoll = ret == 0 && normalHeld == 0 && normalMarkers.Count == 0;
 						ZombieSpellRollModule.ClearBoard(board3);
 					}
 					finally { SpellBindings.ClearBoard(board3); }
@@ -609,10 +605,10 @@ namespace MagicEdition.Gameplay
 					SpellBindings.ClearBoard(boardScale);
 					ZombieSpellRollModule.ClearBoard(boardScale);
 				}
-				MagicSelfTest.Check("NZ13b system1 power cost: elite1 with 2 spells accumulates first cost + second cost ×1.5 by each spell's Power = total4, hook returns only delta3 on top of original ElitePoints1 already paid", sys1ScaleOk);
+				MagicSelfTest.Check("NZ13b system1 power cost: elite1 with 2 spells accumulates first cost + second cost×1.5 by each spell Power = total4, hook returns only delta3 on top of original ElitePoints1 already paid", sys1ScaleOk);
 				MagicSelfTest.Check("NZ13c binding fusion works: elite1 holding shijie_huansheng + xiaogui_naoshi fuses into one jiangshi_naoshi binding with merged Death|Interval(600t), materials removed, 1 star marker", sys1FuseOk);
-				MagicSelfTest.Check("NZ13 non-elite normal/imp also roll spells via real elite_waves PostSpawn; elite pools unchanged, dynamic triggers/star markers intact; system1 charges Power: elite1 at budget0 only afford summon1, elite2 ignite costs3>budget2 draws none [normalHeld=" + normalHeld + " elite1Held=" + eliteHeld + "/markers=" + markerCount + " elite2Held=" + elite2Held + "/markers=" + markerCount2 + " sys1E1=" + sys1Elite1Held + "/extraReturn=" + sys1Elite1Spent + " sys1E2=" + sys1Elite2Held + "/extraReturn=" + sys1Elite2Spent + "]",
-					normalPoolReady && normalRolled && ctxT != null && elite1Ok && elite2Ok && sys1Elite1Ok && sys1Elite2Ok);
+				MagicSelfTest.Check("NZ13 existing normal/imp/summon archetypes remain excluded from rolling via real elite_waves PostSpawn; elites keep own pools/dynamic triggers/stars; system1 charges Power: elite1 at budget0 only afford summon1, elite2 ignite costs3>budget2 draws none [normalHeld=" + normalHeld + " elite1Held=" + eliteHeld + "/markers=" + markerCount + " elite2Held=" + elite2Held + "/markers=" + markerCount2 + " sys1E1=" + sys1Elite1Held + "/extraReturn=" + sys1Elite1Spent + " sys1E2=" + sys1Elite2Held + "/extraReturn=" + sys1Elite2Spent + "]",
+					normalPoolEmpty && normalNoRoll && ctxT != null && elite1Ok && elite2Ok && sys1Elite1Ok && sys1Elite2Ok);
 
 				// ---- NZ15 原版召唤扩展 API：精英怪库/权重/精英概率（纯选择）+ 僵尸闹市选项强制精英2 ----
 				bool summonApiOk = false;

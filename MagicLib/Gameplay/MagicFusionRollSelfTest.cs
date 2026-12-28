@@ -239,20 +239,23 @@ namespace MagicEdition.Gameplay
 						ctxT.GetProperty("Board").SetValue(ctxA, board, null); ctxT.GetProperty("Zombie").SetValue(ctxA, z1a, null);
 						ctxT.GetProperty("Wave").SetValue(ctxA, 1, null); ctxT.GetProperty("SystemKind").SetValue(ctxA, 1, null);
 						ctxT.GetProperty("BaseZombieType").SetValue(ctxA, 0, null); ctxT.GetProperty("RemainingBudget").SetValue(ctxA, 0, null);
+						ctxT.GetProperty("RemainingZombieBudget").SetValue(ctxA, 0, null);
 						sys1RetSmallBudget = ZombieSpellRollModule.OnEliteWavesPostSpawn(ctxA);
 
 						object z1b = MagicSelfTest.AddZombie(board, 500, 2, 360f, 140f, 7012);
 						object ctxB = Activator.CreateInstance(ctxT);
 						ctxT.GetProperty("Board").SetValue(ctxB, board, null); ctxT.GetProperty("Zombie").SetValue(ctxB, z1b, null);
 						ctxT.GetProperty("Wave").SetValue(ctxB, 1, null); ctxT.GetProperty("SystemKind").SetValue(ctxB, 1, null);
-						ctxT.GetProperty("BaseZombieType").SetValue(ctxB, 0, null); ctxT.GetProperty("RemainingBudget").SetValue(ctxB, 10000, null);
+						ctxT.GetProperty("BaseZombieType").SetValue(ctxB, 0, null); ctxT.GetProperty("RemainingBudget").SetValue(ctxB, 0, null);
+						ctxT.GetProperty("RemainingZombieBudget").SetValue(ctxB, 10000, null);
 						sys1RetEnough = ZombieSpellRollModule.OnEliteWavesPostSpawn(ctxB);
+						int sys1HeldEnough = ZombieSpellRollModule.GetHeldSpells(board, z1b).Count;
 
-						MagicSelfTest.Check("FR17 system1 hook return value: non-elite (no original elite cost paid) gets no spell at capacity 0 and positive final cost when budget sufficient", sys1RetSmallBudget == 0 && sys1RetEnough > 0);
+						MagicSelfTest.Check("FR17 system1 non-elite uses separate zombie budget: zero zombie budget yields no spell even with elite budget0; sufficient zombie budget attaches spell, reports cost through ZombiePointsSpent, and elite-point return stays0", sys1RetSmallBudget == 0 && sys1RetEnough == 0 && sys1HeldEnough == 1 && Convert.ToInt32(ctxT.GetProperty("ZombiePointsSpent").GetValue(ctxB, null)) > 0);
 						MagicSelfTest.Check("FR16 cross-assembly hook + zombie cast pays spell's own SunCost (25/cast deducted) and is blocked when sun insufficient (no waiver) [applied=" + castApplied + ", paidOk=" + paidByDesign + ", poorBlocked=" + blockedWhenPoor + "]",
 							sys2Ret == 0 && paidByDesign && blockedWhenPoor);
 
-						// FR17b 非精英普通僵尸：系统1以僵尸点数（原版点数）为基础，法强2.0使首抽费用翻倍；预算法强不足时抽不到，足够时实扣基础点数×法强。
+						// FR17b 非精英普通僵尸（显式全局规则）：系统1以僵尸点数为基础，法强2.0使首抽费用翻倍；仅看僵尸点数预算，精英预算再多也不代付、不被扣。
 						zs.Power = 2f;
 						ZombieSpellRollModule.SetGlobalRule(new ZombieSpellRollRule { Probabilities = new float[] { 1f }, MaxDraws = 1, Spells = new List<ZombieSpellPoolEntry> { new ZombieSpellPoolEntry(zs.Id, 1f) }, CastIntervalTicks = 30 });
 						int normalBasePoints = Math.Max(0, ModContentRegistry.GetVanillaZombiePoints((ZombieType)0, board, 1));
@@ -263,20 +266,24 @@ namespace MagicEdition.Gameplay
 						ctxT.GetProperty("Board").SetValue(ctxLow, board, null); ctxT.GetProperty("Zombie").SetValue(ctxLow, zpLow, null); ctxT.GetProperty("Wave").SetValue(ctxLow, 1, null);
 						ctxT.GetProperty("SystemKind").SetValue(ctxLow, 1, null); ctxT.GetProperty("BaseZombieType").SetValue(ctxLow, 0, null);
 						ctxT.GetProperty("ConvertedToElite").SetValue(ctxLow, false, null); ctxT.GetProperty("FinalArchetypeId").SetValue(ctxLow, 0, null);
-						ctxT.GetProperty("RemainingBudget").SetValue(ctxLow, Math.Max(0, poweredCost - 1), null);
+						ctxT.GetProperty("RemainingBudget").SetValue(ctxLow, 10000, null);
+						ctxT.GetProperty("RemainingZombieBudget").SetValue(ctxLow, Math.Max(0, poweredCost - 1), null);
 						int retLow = ZombieSpellRollModule.OnEliteWavesPostSpawn(ctxLow);
 						int heldLow = ZombieSpellRollModule.GetHeldSpells(board, zpLow).Count;
+						int zombieSpentLow = Convert.ToInt32(ctxT.GetProperty("ZombiePointsSpent").GetValue(ctxLow, null));
 						ZombieSpellRollModule.ClearBoard(board); SpellBindings.ClearBoard(board);
 						object zpEnough = MagicSelfTest.AddZombie(board, 500, 2, 410f, 150f, 7015);
 						object ctxEnough = Activator.CreateInstance(ctxT);
 						ctxT.GetProperty("Board").SetValue(ctxEnough, board, null); ctxT.GetProperty("Zombie").SetValue(ctxEnough, zpEnough, null); ctxT.GetProperty("Wave").SetValue(ctxEnough, 1, null);
 						ctxT.GetProperty("SystemKind").SetValue(ctxEnough, 1, null); ctxT.GetProperty("BaseZombieType").SetValue(ctxEnough, 0, null);
 						ctxT.GetProperty("ConvertedToElite").SetValue(ctxEnough, false, null); ctxT.GetProperty("FinalArchetypeId").SetValue(ctxEnough, 0, null);
-						ctxT.GetProperty("RemainingBudget").SetValue(ctxEnough, poweredCost, null);
+						ctxT.GetProperty("RemainingBudget").SetValue(ctxEnough, 10000, null);
+						ctxT.GetProperty("RemainingZombieBudget").SetValue(ctxEnough, poweredCost, null);
 						int retEnough = ZombieSpellRollModule.OnEliteWavesPostSpawn(ctxEnough);
 						int heldEnough = ZombieSpellRollModule.GetHeldSpells(board, zpEnough).Count;
-						MagicSelfTest.Check("FR17b non-elite zombie points are multiplied by spell Power in system1: normal base=" + normalBasePoints + ", Power2 first draw costs " + poweredCost + "; budget cost-1 yields 0 spells, budget=cost deducts full powered cost and attaches spell [low=" + heldLow + "/" + retLow + " enough=" + heldEnough + "/" + retEnough + "]",
-							poweredCost > normalBasePoints && retLow == 0 && heldLow == 0 && retEnough == poweredCost && heldEnough == 1);
+						int zombieSpentEnough = Convert.ToInt32(ctxT.GetProperty("ZombiePointsSpent").GetValue(ctxEnough, null));
+						MagicSelfTest.Check("FR17b non-elite zombie points are multiplied by spell Power in system1: normal base=" + normalBasePoints + ", Power2 first draw costs " + poweredCost + "; with elite budget10000 untouched, zombie budget cost-1 yields 0 spells/spent0, zombie budget=cost yields spell and reports full powered zombie-point spend [low=" + heldLow + "/" + zombieSpentLow + "/eliteRet=" + retLow + " enough=" + heldEnough + "/" + zombieSpentEnough + "/eliteRet=" + retEnough + "]",
+							poweredCost > normalBasePoints && retLow == 0 && heldLow == 0 && zombieSpentLow == 0 && retEnough == 0 && heldEnough == 1 && zombieSpentEnough == poweredCost);
 						zs.Power = 1f;
 						ZombieSpellRollModule.ClearBoard(board); SpellBindings.ClearBoard(board);
 					}

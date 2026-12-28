@@ -473,39 +473,35 @@ namespace MagicEdition.Gameplay
 		}
 
 		/// <summary>
-		/// 默认抽取策略：普通僵尸、小鬼与召唤专用普通原型也抽取法术，候选池 = 尸界唤生 + 小鬼闹市 + 点火；
+		/// 默认抽取策略：普通僵尸、小鬼与召唤专用原型不抽取法术；
 		/// 精英1 抽取池 = 尸界唤生 + 小鬼闹市，精英2 抽取池 = 点火（两池不共用），
 		/// 明确排除 `僵尸闹市`（不参与抽取，只能通过选择页合成获取）。
-		/// 内容侧只注册候选池，抽取行为（链式概率、权重、不重复、按法强累计的预算费用）完全由 ZombieSpellRollModule 默认规则决定，不自定义抽取参数。
-		/// 召唤专用精英原型仍保持空池；不注册跨内容的全局默认池。
+		/// 内容侧只注册候选池，抽取行为（链式概率、权重、不重复、预算费用）完全由 ZombieSpellRollModule 默认规则决定，不自定义抽取参数。
+		/// 不注册全局默认法术池，避免普通出怪僵尸经 elite_waves PostSpawn 钩子随机挂载法术。
 		/// </summary>
 		private static void RegisterDefaultZombieSpellRule()
 		{
-			// 普通/小鬼等非精英也可抽取法术：候选为三种可直接抽取的亡灵/火系法术；合成产物僵尸闹市仍不进入抽取池。
-			ZombieSpellRollRule normalDraw = BuildSpellDrawRule(SpellSummonNormal, SpellImpMarket, SpellIgnite);
-			ZombieSpellRollModule.SetVanillaZombieRule(ZombieType.ZOMBIE_NORMAL, normalDraw);
-			ZombieSpellRollModule.SetVanillaZombieRule(ZombieType.ZOMBIE_IMP, normalDraw);
-			foreach (string id in new string[] { SummonedNormalId })
+			ZombieSpellRollRule noRoll = new ZombieSpellRollRule { Spells = new List<ZombieSpellPoolEntry>() };
+			ZombieSpellRollModule.SetVanillaZombieRule(ZombieType.ZOMBIE_NORMAL, noRoll);
+			ZombieSpellRollModule.SetVanillaZombieRule(ZombieType.ZOMBIE_IMP, noRoll);
+			foreach (string id in new string[] { SummonedNormalId, SummonedEliteId })
 			{
 				int archetypeId = ModContentRegistry.GetZombieArchetypeId(id);
-				if (archetypeId > 0) ZombieSpellRollModule.SetArchetypeRule(archetypeId, normalDraw);
+				if (archetypeId > 0) ZombieSpellRollModule.SetArchetypeRule(archetypeId, noRoll);
 			}
-			// 召唤专用精英形态保持不随机附法（其普通形态/原版普通仍按上面规则抽取）。
-			ZombieSpellRollRule noRoll = new ZombieSpellRollRule { Spells = new List<ZombieSpellPoolEntry>() };
-			int summonedEliteArch = ModContentRegistry.GetZombieArchetypeId(SummonedEliteId);
-			if (summonedEliteArch > 0) ZombieSpellRollModule.SetArchetypeRule(summonedEliteArch, noRoll);
 			int elite1Arch = ModContentRegistry.GetZombieArchetypeId(Elite1Id);
-			if (elite1Arch > 0) ZombieSpellRollModule.SetArchetypeRule(elite1Arch, BuildSpellDrawRule(SpellSummonNormal, SpellImpMarket));
+			if (elite1Arch > 0) ZombieSpellRollModule.SetArchetypeRule(elite1Arch, BuildEliteSpellDrawRule(SpellSummonNormal, SpellImpMarket));
 			int elite2Arch = ModContentRegistry.GetZombieArchetypeId(Elite2Id);
-			if (elite2Arch > 0) ZombieSpellRollModule.SetArchetypeRule(elite2Arch, BuildSpellDrawRule(SpellIgnite));
+			if (elite2Arch > 0) ZombieSpellRollModule.SetArchetypeRule(elite2Arch, BuildEliteSpellDrawRule(SpellIgnite));
 		}
 
 		/// <summary>
-		/// 普通/精英通用候选池规则：基于 ZombieSpellRollModule 默认抽取规则（CreateDefault：链式概率/权重/不重复/费用倍率）只替换候选法术池，
-		/// 不自定义抽取参数。费用由 lib 按「基础点数 × 该法术法强 × 当次抽取倍率，逐次累计」计算：
-		/// 非精英使用僵尸点数，已转化精英使用精英点数；系统 2 不校验预算。
+		/// 精英候选池规则：基于 ZombieSpellRollModule 默认抽取规则（CreateDefault：链式概率/权重/不重复/默认费用倍率）只替换候选法术池，
+		/// 不自定义任何抽取参数。抽取个数由 lib 默认概率决定（精英1 池内 2 个法术：必中 1 个、再 50% 抽中第 2 个；精英2 池内仅点火：必中 1 个）；
+		/// 费用走 lib 默认计算：不额外扣法术费，按最终法术总数取总倍率乘原消耗：最终消耗 = ceil(原消耗 × 总倍率)，
+		/// 1 个法术 ×1、2 个法术总共 ×1.5、3 个法术总共 ×2.25（不是逐个倍率相加；系统 2 不校验预算）。
 		/// </summary>
-		private static ZombieSpellRollRule BuildSpellDrawRule(params string[] spellIds)
+		private static ZombieSpellRollRule BuildEliteSpellDrawRule(params string[] spellIds)
 		{
 			ZombieSpellRollRule rule = ZombieSpellRollRule.CreateDefault();
 			rule.Spells = new List<ZombieSpellPoolEntry>();
