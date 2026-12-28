@@ -391,6 +391,11 @@ namespace MagicEdition.Gameplay
 			public int MindMode; // 0=无，1=效果1（高频驱使）持续到下次选择
 			public int MindModeExpireTick;
 			public int MindEffect2ReadyTick;
+			public int MindFxMode; // 1=驱使脉冲，3=全屏4倍加速
+			public int MindFxStartTick;
+			public int MindFxExpireTick;
+			public int MindCharmFxTick = -100000;
+			public object MindCharmTarget;
 			public readonly HashSet<object> ConfusedPlants = new HashSet<object>(RefComparer.Instance);
 
 			public void ResetMembers(object board, int entityId)
@@ -398,6 +403,7 @@ namespace MagicEdition.Gameplay
 				Board = board; EntityId = entityId;
 				BloodMistCasts = 0; BloodAcidCasts = 0;
 				MindCastIndex = 0; MindMode = 0; MindModeExpireTick = 0; MindEffect2ReadyTick = 0;
+				MindFxMode = 0; MindFxStartTick = 0; MindFxExpireTick = 0; MindCharmFxTick = -100000; MindCharmTarget = null;
 				ConfusedPlants.Clear();
 			}
 		}
@@ -566,7 +572,7 @@ namespace MagicEdition.Gameplay
 				};
 				ModStatusRegistry.RegisterStatus(confusion);
 
-				// 酸化（酸雨/血酸雨共用）：每 10ticks 扣 1 HP；对僵尸 ×0.75 移速，对植物不改变作用速度；不叠加。
+				// 酸化（仅酸雨使用；血酸雨的僵尸不酸化）：每 10ticks 扣 1 HP；植物与僵尸的作用速度均 ×0.75；不叠加。
 				ModStatusRegistry.RegisterStatus(new ModStatusDefinition
 				{
 					OwnerId = OwnerId, Id = AcidifiedStatusId, Name = "酸化（酸雨）",
@@ -647,7 +653,8 @@ namespace MagicEdition.Gameplay
 		private static float ResolveAcidifiedSpeed(ModStatusContext ctx)
 		{
 			if (ctx == null) return 1f;
-			return ctx.IsPlant ? 1f : AcidZombieSpeedMultiplier;
+			// 酸化对植物的行动/攻击/生产速率与僵尸移速同等削弱 25%；宿主植物 BeforePlantUpdate 与僵尸 BeforeZombieUpdate 共用状态速度解析。
+			return AcidZombieSpeedMultiplier;
 		}
 
 		private static void SafeCast(string spellId, SpellContext ctx, Action<SpellContext> body)
@@ -1647,8 +1654,8 @@ namespace MagicEdition.Gameplay
 			return false;
 		}
 
-		/// <summary>全场酸雨目标刷新：所有存活植物（保护伞规则）+ 所有存活僵尸（excludeCaster=true 时排除施法者）。</summary>
-		private static void RefreshAcidRainTargets(object board, object caster)
+		/// <summary>酸雨目标刷新：所有存活植物（保护伞规则）；includeZombies=true 时另给除施法者外全部存活僵尸施加减速酸化。血酸雨只酸化植物，不酸化僵尸。</summary>
+		internal static void RefreshAcidRainTargets(object board, object caster, bool includeZombies = true)
 		{
 			ModPlantView[] plants = ModSceneApi.GetPlants(board, false);
 			for (int i = 0; i < plants.Length; i++)
@@ -1659,6 +1666,7 @@ namespace MagicEdition.Gameplay
 				if (IsProtectedByUmbrella(raw, plants)) continue;
 				try { ModStatusRegistry.ApplyStatus(raw, AcidifiedStatusId, AcidifiedDurationTicks, 1, caster); } catch { }
 			}
+			if (!includeZombies) return;
 			ModZombieView[] zombies = ModSceneApi.GetZombies(board, false);
 			for (int i = 0; i < zombies.Length; i++)
 			{
@@ -1751,7 +1759,7 @@ namespace MagicEdition.Gameplay
 			ApplyBloodMistSelfDecay(caster);
 			if (IsDeadOrDying(caster) || GetHealth(caster) <= 0) return;
 			MarkAuraSource(board, caster, now, now + BloodAcidSourceContributionTicks, now + BloodAcidSourceContributionTicks, 0);
-			RefreshAcidRainTargets(board, caster); // 酸雨部分：所有植物 + 除自身外所有僵尸
+			RefreshAcidRainTargets(board, caster, false); // 血酸雨：酸雨仅作用于所有植物；僵尸不受酸化，只吃血雾治疗
 			RefreshBloodMistRow(board, caster, healTick); // 血雾部分：同行其他僵尸治疗（自身除外）
 		}
 
@@ -1955,11 +1963,13 @@ namespace MagicEdition.Gameplay
 				// 轮首：先撤销上一轮的效果1子模式；效果3的贡献带绝对过期 tick=上一轮 now，这里 now 已到期，解析器会丢弃。
 				st.MindMode = 0;
 				st.MindModeExpireTick = 0;
+				st.MindFxMode = 0; st.MindFxExpireTick = 0; st.MindCharmTarget = null;
 				int roll = rng.Next(100);
 				if (roll < 25)
 				{
 					st.MindMode = 1;
 					st.MindModeExpireTick = now + MindRoundTicks;
+					st.MindFxMode = 1; st.MindFxStartTick = now; st.MindFxExpireTick = now + MindRoundTicks;
 					ExecuteDrive(board, caster, rng);
 				}
 				else if (roll < 50)
@@ -1971,6 +1981,7 @@ namespace MagicEdition.Gameplay
 						if (target != null)
 						{
 							try { ModPlantCharmApi.Charm(target); } catch (Exception ex) { SpellLogger.Warn("[flag-zombie] mind charm failed: " + ex.Message); }
+							st.MindCharmTarget = target; st.MindCharmFxTick = now;
 						}
 					}
 					// 冷却中：本轮空过。
@@ -1978,6 +1989,7 @@ namespace MagicEdition.Gameplay
 				else
 				{
 					int expire = now + MindRoundTicks;
+					st.MindFxMode = 3; st.MindFxStartTick = now; st.MindFxExpireTick = expire;
 					ModZombieView[] views = ModSceneApi.GetZombies(board, false);
 					for (int i = 0; i < views.Length; i++)
 					{
@@ -2085,6 +2097,7 @@ namespace MagicEdition.Gameplay
 					if (HasStatusSafe(raw, StrongLightErosionStatusId)) DrawErosionMark(board, raw, tick);
 					if (HasStatusSafe(raw, BloodMistHealStatusId)) DrawBloodHealPlus(board, raw, tick);
 				}
+				DrawMindControlFx(board, zombies, tick);
 				ModPlantView[] plants = ModSceneApi.GetPlants(board, false);
 				for (int i = 0; i < plants.Length; i++)
 				{
@@ -2113,6 +2126,115 @@ namespace MagicEdition.Gameplay
 		{
 			try { return ModStatusRegistry.HasStatus(entity, statusId); }
 			catch { return false; }
+		}
+
+		/// <summary>
+		/// 心灵操纵专属表现：
+		/// 效果1·驱使：施法者脚下/身周洋红色旋转命令光环与颅内脉冲线；
+		/// 效果2·魅惑：被选中的植物身上扩散桃红色心环与上升光点（植物本体同时由宿主原生紫色魅惑染色）；
+		/// 效果3·全屏加速：施法者紫金光环，所有实际获得 4x 加速的僵尸两侧出现紫白速度电弧。
+		/// 纯内容层绘制，不修改原版实体颜色字段。
+		/// </summary>
+		private static void DrawMindControlFx(object board, ModZombieView[] zombies, int tick)
+		{
+			if (board == null || zombies == null) return;
+			bool anyMindSpeedAura = false;
+			for (int i = 0; i < zombies.Length; i++)
+			{
+				object raw = zombies[i].Zombie;
+				if (raw == null || ModWaveApi.IsNonGameplayZombie(raw) || IsDeadOrDying(raw)) continue;
+				CasterState st;
+				if (!sStates.TryGetValue(raw, out st) || st == null) continue;
+				float x, y, w, h;
+				if (TryGetBounds(board, raw, out x, out y, out w, out h))
+				{
+					int cx = (int)Math.Round(x + w * 0.5f);
+					int cy = (int)Math.Round(y + h * 0.48f);
+					float rx = Math.Max(22f, w * 0.68f);
+					float ry = Math.Max(10f, h * 0.28f);
+					if (st.MindFxMode == 1 && tick >= st.MindFxStartTick && tick < st.MindFxExpireTick)
+					{
+						float angle = tick * 0.11f;
+						for (int arc = 0; arc < 3; arc++)
+							DrawEllipseArc(cx, cy, rx + arc * 3f, ry + arc * 2f, angle * (arc % 2 == 0 ? 1f : -1.2f) + arc * 2.094f, 1.2f, 9, arc == 0 ? 2 : 1, new SexyColor(224, 86, 255, (byte)(220 - arc * 35)));
+						// 每 200t 一次向外扩散的命令波纹
+						int phase = (tick - st.MindFxStartTick) % 200;
+						if (phase < 44)
+						{
+							float p = phase / 44f;
+							byte a = (byte)(190 * (1f - p));
+							DrawEllipseArc(cx, cy, rx + p * 22f, ry + p * 11f, tick * 0.05f, 4.8f, 12, 2, new SexyColor(255, 164, 255, a));
+							for (int k = 0; k < 3; k++)
+							{
+								int dx = (int)(Math.Cos(k * 2.094f + 0.5f) * (rx + p * 16f));
+								int dy = (int)(Math.Sin(k * 2.094f + 0.5f) * (ry + p * 8f));
+								ModUIPaint.Circle(cx + dx, cy + dy, 2, new SexyColor(255, 195, 250, a));
+							}
+						}
+					}
+					else if (st.MindFxMode == 3 && tick >= st.MindFxStartTick && tick < st.MindFxExpireTick)
+					{
+						anyMindSpeedAura = true;
+						float angle = tick * 0.075f;
+						DrawEllipseArc(cx, cy, rx, ry, angle, 4.6f, 12, 2, new SexyColor(255, 206, 96, 215));
+						DrawEllipseArc(cx, cy, rx * 1.13f, ry * 1.13f, -angle * 1.5f, 3.0f, 10, 1, new SexyColor(190, 120, 255, 210));
+					}
+				}
+				// 魅惑命中瞬间：桃红光环从目标植物向外扩散约 1.2s
+				int charmAge = tick - st.MindCharmFxTick;
+				if (st.MindCharmTarget != null && charmAge >= 0 && charmAge <= 120)
+				{
+					float px, py, pw, ph;
+					if (TryGetBounds(board, st.MindCharmTarget, out px, out py, out pw, out ph))
+					{
+						float cp = charmAge / 120f;
+						byte ca = (byte)Math.Max(0, 235 * (1f - cp));
+						int ccx = (int)Math.Round(px + pw * 0.5f);
+						int ccy = (int)Math.Round(py + ph * 0.45f);
+						float crx = Math.Max(16f, pw * 0.48f) + cp * 26f;
+						float cry = Math.Max(8f, ph * 0.20f) + cp * 13f;
+						DrawEllipseArc(ccx, ccy, crx, cry, tick * 0.14f, 5.4f, 14, 2, new SexyColor(255, 102, 188, ca));
+						DrawEllipseArc(ccx, ccy, crx * 0.68f, cry * 0.68f, -tick * 0.18f, 4.2f, 10, 1, new SexyColor(255, 196, 228, ca));
+						for (int k = 0; k < 5; k++)
+						{
+							float a = k * 1.2566f + tick * 0.06f;
+							int sx = ccx + (int)(Math.Cos(a) * crx * 0.85f);
+							int sy = ccy + (int)(Math.Sin(a) * cry * 0.85f) - (int)(cp * 18f);
+							ModUIPaint.Circle(sx, sy, 2, new SexyColor(255, 150, 214, ca));
+						}
+					}
+				}
+			}
+			if (!anyMindSpeedAura) return;
+			// 对每个真正吃到 4x 心灵加速的僵尸绘制随行进方向后掠的紫白速度电弧。
+			for (int i = 0; i < zombies.Length; i++)
+			{
+				object raw = zombies[i].Zombie;
+				if (raw == null || IsDeadOrDying(raw)) continue;
+				float mult = GetDrumSpeedMultiplier(board, raw);
+				if (mult < 3.5f) continue;
+				float x, y, w, h;
+				if (!TryGetBounds(board, raw, out x, out y, out w, out h)) continue;
+				int cy = (int)Math.Round(y + h * 0.5f);
+				int left = (int)Math.Round(x - 5f);
+				int right = (int)Math.Round(x + w + 5f);
+				int phase = tick % 24;
+				for (int side = 0; side < 2; side++)
+				{
+					int bx = side == 0 ? left : right;
+					int y0 = cy - (int)(h * 0.26f) + (phase * 2) % 14;
+					for (int seg = 0; seg < 4; seg++)
+					{
+						int x1 = bx + (side == 0 ? -1 : 1) * (seg * 3 + (int)(Math.Sin(tick * 0.41f + seg + i) * 4f));
+						int y1 = y0 + seg * 11;
+						int x2 = bx + (side == 0 ? -1 : 1) * ((seg + 1) * 3 + (int)(Math.Sin(tick * 0.47f + seg + 1 + i) * 4f));
+						int y2 = y0 + (seg + 1) * 11;
+						byte a = (byte)(205 - seg * 35);
+						ModDrawApi.DrawLine(x1, y1, x2, y2, 2, new SexyColor(196, 132, 255, a));
+						ModDrawApi.DrawLine(x1 + (side == 0 ? 1 : -1), y1, x2 + (side == 0 ? 1 : -1), y2, 1, new SexyColor(250, 232, 255, a));
+					}
+				}
+			}
 		}
 
 		private static void DrawEllipseArc(int cx, int cy, float rx, float ry, float startRad, float sweepRad, int segments, int thickness, SexyColor color)

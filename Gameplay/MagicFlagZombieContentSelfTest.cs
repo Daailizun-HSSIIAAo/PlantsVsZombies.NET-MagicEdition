@@ -163,9 +163,24 @@ namespace MagicEdition.Gameplay
 				&& sShield != null && sShield.TargetEntity == ModStatusTarget.Zombie && sShield.IsBuff && sShield.DurationTicks == 300 && !sShield.PersistAcrossSave
 				&& sSpeed != null && sSpeed.TargetEntity == ModStatusTarget.Zombie && sSpeed.IsBuff && sSpeed.SpeedMultiplierResolver != null && !sSpeed.PersistAcrossSave
 				&& sSlow != null && sSlow.TargetEntity == ModStatusTarget.Zombie && sSlow.IsDebuff && Near(sSlow.SpeedMultiplier, 0.5f) && sSlow.PersistAcrossSave;
-			bool fz05c = sAcid != null && sAcid.SpeedMultiplierResolver != null && Near(sAcid.SpeedMultiplierResolver(new ModStatusContext { Definition = sAcid, IsPlant = true }), 1f) && Near(sAcid.SpeedMultiplierResolver(new ModStatusContext { Definition = sAcid, IsPlant = false }), 0.75f)
+			bool fz05c = sAcid != null && sAcid.SpeedMultiplierResolver != null && Near(sAcid.SpeedMultiplierResolver(new ModStatusContext { Definition = sAcid, IsPlant = true }), 0.75f) && Near(sAcid.SpeedMultiplierResolver(new ModStatusContext { Definition = sAcid, IsPlant = false }), 0.75f)
 				&& sAcid.DamagePerTickResolver != null && Near(sAcid.DamagePerTickResolver(new ModStatusContext { Definition = sAcid }), 1f);
-			MagicSelfTest.Check("FZ05 eight MOD statuses: confusion BlocksPlantTargeting only; erosion BlocksHealing/Buffs; excommunication BlocksPlantCasting/Healing/Buffs 3000t; acid 1HP/10t & zombie 0.75x only; shield300, buff slow 0.5x persistent", fz05a && fz05b && fz05c);
+			MagicSelfTest.Check("FZ05 eight MOD statuses: confusion BlocksPlantTargeting only; erosion BlocksHealing/Buffs; excommunication BlocksPlantCasting/Healing/Buffs 3000t; acid 1HP/10t & plant/zombie both 0.75x; shield300, buff slow 0.5x persistent", fz05a && fz05b && fz05c);
+
+			// ---- FZ05b 酸雨目标规则：普通酸雨酸化植物+除自身外僵尸；血酸雨只酸化植物，僵尸不受酸化 ----
+			step = "FZ05b-blood-acid-targets";
+			object b5 = MagicSelfTest.NewBoard(0);
+			object acidPlant = AddPlant(b5, 1000, 1, 1, 200f, 200f, 9591);
+			object acidCaster = MagicSelfTest.AddZombie(b5, 5000, 1, 600f, 200f, 9592);
+			object acidOther = MagicSelfTest.AddZombie(b5, 5000, 1, 660f, 200f, 9593);
+			MagicFlagZombieContent.RefreshAcidRainTargets(b5, acidCaster, false);
+			bool bloodPlantAcid = acidPlant != null && ModStatusRegistry.HasStatus(acidPlant, MagicFlagZombieContent.AcidifiedStatusId);
+			bool bloodCasterClean = acidCaster != null && !ModStatusRegistry.HasStatus(acidCaster, MagicFlagZombieContent.AcidifiedStatusId);
+			bool bloodOtherClean = acidOther != null && !ModStatusRegistry.HasStatus(acidOther, MagicFlagZombieContent.AcidifiedStatusId);
+			MagicFlagZombieContent.RefreshAcidRainTargets(b5, acidCaster, true);
+			bool rainOtherAcid = acidOther != null && ModStatusRegistry.HasStatus(acidOther, MagicFlagZombieContent.AcidifiedStatusId);
+			bool rainCasterClean = acidCaster != null && !ModStatusRegistry.HasStatus(acidCaster, MagicFlagZombieContent.AcidifiedStatusId);
+			MagicSelfTest.Check("FZ05b targets: blood acid rain acidifies plants only (zombies unaffected); normal acid rain acidifies plant + other zombies, never caster [bloodPlant=" + bloodPlantAcid + " bloodOther=" + bloodOtherClean + " bloodCaster=" + bloodCasterClean + " rainOther=" + rainOtherAcid + " rainCaster=" + rainCasterClean + "]", bloodPlantAcid && bloodOtherClean && bloodCasterClean && rainOtherAcid && rainCasterClean);
 
 			// ---- FZ06 实际宿主状态 API：混乱阻止植物索敌；增益拒绝/禁疗查询；绝罚禁施法查询 ----
 			step = "FZ06-live-status";
