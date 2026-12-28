@@ -162,6 +162,7 @@ namespace MagicEdition.Gameplay
 		private static readonly FieldInfo sProjectileRow = PField("mRow");
 		private static readonly FieldInfo sProjectileDead = PField("mDead");
 		private static readonly FieldInfo sProjectileType = PField("mProjectileType");
+		private static readonly FieldInfo sProjectileMotion = PField("mMotionType");
 		private static readonly FieldInfo sProjectileFromCharmed = sProjectileT != null ? sProjectileT.GetField("mFromCharmedPlant", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance) : null;
 		private static readonly MethodInfo sProjectileDie = sProjectileT != null ? sProjectileT.GetMethod("Die", BindingFlags.Public | BindingFlags.Instance, null, Type.EmptyTypes, null) : null;
 		private static readonly MethodInfo sProjectileGetDef = sProjectileT != null ? sProjectileT.GetMethod("GetProjectileDef", BindingFlags.Public | BindingFlags.Instance, null, Type.EmptyTypes, null) : null;
@@ -1323,7 +1324,10 @@ namespace MagicEdition.Gameplay
 		{
 			// 倒戈植物射出的植物外观系子弹是僵尸阵营的友军火力，不是植物阵营子弹，不能挡。
 			if (Get(sProjectileFromCharmed, projectile, false)) return true;
-			// 原版僵尸豌豆(13)/篮球(9)（ModProjectileSlopeRules.IsZombieProjectile 的原生集合）；其它原版植物弹(豌豆/寒冰/卷心菜/西瓜/孢子/冰瓜/火球/星星/仙人掌刺/玉米粒/黄油/玉米炮)都属植物阵营。
+			// 投手抛物弹越过土壁、不触发格位屏障：原版 MOTION_LOBBED=1，或卷心菜/西瓜/冰西瓜/玉米粒/玉米炮/黄油弹种。
+			int motion = GetEnumInt(sProjectileMotion, projectile, -1);
+			if (motion == 1 || projectileType == 2 || projectileType == 3 || projectileType == 5 || projectileType == 10 || projectileType == 11 || projectileType == 12) return true;
+			// 原版僵尸豌豆(13)/篮球(9)（ModProjectileSlopeRules.IsZombieProjectile 的原生集合）；其余到达此处的直射植物弹(豌豆/寒冰/孢子/火球/星星/仙人掌刺)需被土壁阻挡。
 			if (projectileType == 13 || projectileType == 9) return true;
 			try
 			{

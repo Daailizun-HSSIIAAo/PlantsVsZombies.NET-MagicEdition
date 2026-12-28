@@ -475,7 +475,7 @@ namespace MagicEdition.Gameplay
 
 			// ---- BK12 土壁拦截投射物：普通植物子弹按伤害扣耐久并 Die；魅惑/僵尸阵营/越界/异行不拦；耐久独立耗尽移除 ----
 			object b12 = MagicSelfTest.NewBoard(0);
-			bool hitOk = false, filtersOk = false, drainOk = false;
+			bool hitOk = false, filtersOk = false, drainOk = false, lobOk = true;
 			int peaType = (int)Enum.Parse(sLawn.GetType("Lawn.ProjectileType"), "PROJECTILE_PEA");
 			int zombiePeaType = (int)Enum.Parse(sLawn.GetType("Lawn.ProjectileType"), "PROJECTILE_ZOMBIE_PEA");
 			try
@@ -502,6 +502,21 @@ namespace MagicEdition.Gameplay
 					bool b4 = beh.BlocksProjectile(wallA, wrongRow);
 					filtersOk = !b1 && !b2 && !b3 && !b4 && !Bool(charmed, "mDead") && !Bool(zpea, "mDead") && !Bool(farPea, "mDead") && !Bool(wrongRow, "mDead")
 						&& wallA.Timer == 1080 && wallB.Timer == 1100;
+					// 投手榴弹/黄油/玉米炮：抛物线运动或投手弹种全部无视土壁，不扣耐久、不消耗投射物。
+					foreach (string lobName in new string[] { "PROJECTILE_CABBAGE", "PROJECTILE_KERNEL", "PROJECTILE_BUTTER", "PROJECTILE_MELON", "PROJECTILE_WINTERMELON", "PROJECTILE_COBBIG" })
+					{
+						int lobType = (int)Enum.Parse(sLawn.GetType("Lawn.ProjectileType"), lobName);
+						object lob = AddProjectileFixture(b12, lobType, insideX, insideY, 2);
+						Set(lob, "mMotionType", Enum.ToObject(sLawn.GetType("Lawn.ProjectileMotion"), 1));
+						if (beh.BlocksProjectile(wallA, lob) || Bool(lob, "mDead") || wallA.Timer != 1080) lobOk = false;
+					}
+					// 普通直射弹即使弹种数值不在投手集合也仅当非LOBBED才挡；这里额外验证投手弹种在误标直线时仍被忽略。
+					{
+						int cabbageType = (int)Enum.Parse(sLawn.GetType("Lawn.ProjectileType"), "PROJECTILE_CABBAGE");
+						object cabbageStraight = AddProjectileFixture(b12, cabbageType, insideX, insideY, 2);
+						Set(cabbageStraight, "mMotionType", Enum.ToObject(sLawn.GetType("Lawn.ProjectileMotion"), 0));
+						if (beh.BlocksProjectile(wallA, cabbageStraight) || Bool(cabbageStraight, "mDead") || wallA.Timer != 1080) lobOk = false;
+					}
 					// 独立耐久：继续用20伤害豌豆打 wallA 直到耗尽；wallB 不变
 					int safety = 0;
 					while (!wallA.IsDead && wallA.Timer > 0 && safety++ < 80)
@@ -514,7 +529,7 @@ namespace MagicEdition.Gameplay
 				}
 			}
 			finally { ReleaseBoard(b12); }
-			MagicSelfTest.Check("BK12 earth wall projectile hook: spawn two 1100HP walls; normal pea inside cell A blocked=true, A 1100->1080, projectile mDead=true, B stays1100; charmed plant pea / zombie pea(type13) / outside x / wrong row all return false and remain alive, A unchanged; repeated 20-dmg peas drain A independently to0 -> removed, B still1100", hitOk && filtersOk && drainOk);
+			MagicSelfTest.Check("BK12 earth wall projectile hook: normal straight pea blocked; lobbers (cabbage/kernel/butter/melon/winter melon/cobbig + MOTION_LOBBED) bypass wall without damage or death; charmed/zombie/outside/wrong row ignored; repeated peas drain wall independently", hitOk && filtersOk && lobOk && drainOk);
 
 			// ---- BK13 闪电传导：600t 首延迟；初始自身100(精英2→125)；之后每20t一跳，5跳/共6个对象；可重复命中，同一目标交替确定性验证 ----
 			object b13 = MagicSelfTest.NewBoard(0);
