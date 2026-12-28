@@ -496,10 +496,9 @@ namespace MagicEdition.Gameplay
 		}
 
 		/// <summary>
-		/// 精英候选池规则：基于 ZombieSpellRollModule 默认抽取规则（CreateDefault：链式概率/权重/不重复/默认费用倍率）只替换候选法术池，
-		/// 不自定义任何抽取参数。抽取个数由 lib 默认概率决定（精英1 池内 2 个法术：必中 1 个、再 50% 抽中第 2 个；精英2 池内仅点火：必中 1 个）；
-		/// 费用走 lib 默认计算：不额外扣法术费，按最终法术总数取总倍率乘原消耗：最终消耗 = ceil(原消耗 × 总倍率)，
-		/// 1 个法术 ×1、2 个法术总共 ×1.5、3 个法术总共 ×2.25（不是逐个倍率相加；系统 2 不校验预算）。
+		/// 精英候选池规则：基于 ZombieSpellRollModule 默认抽取规则（CreateDefault：链式概率/权重/不重复/默认倍率）只替换候选法术池，不自定义抽取参数。
+		/// 抽取个数由 lib 默认概率决定（精英1 候选尸界唤生/小鬼闹市，精英2 仅点火）；
+		/// 费用走 lib 公式：累计费用 = ceil(基础点数 × Σ各法术Power × 总数量对应倍率)，默认 1、2、3、4、5 个法术的倍率为 1、1、1.5、2、2.5；系统 2 不校验预算。
 		/// </summary>
 		private static ZombieSpellRollRule BuildEliteSpellDrawRule(params string[] spellIds)
 		{
@@ -651,7 +650,7 @@ namespace MagicEdition.Gameplay
 				})
 			});
 
-			// 僵尸闹市：尸界唤生+小鬼闹市合成；不显式设置法强，由合成系统按原料推断（1.0 × 1.5 × 2原料倍率1.5 = 2.25）。
+			// 僵尸闹市：尸界唤生+小鬼闹市合成；不显式设置法强，由合成系统按原料推断：ceil((1.0 + 1.5) × 2原料倍率1) = ceil(2.5) = 3.0。
 			// 效果：亡语触发时必召唤精英怪2（原版普通僵尸基底 + 指定精英2原型，满血、墓碑出土）；
 			// 每 600 ticks 定时触发时必召唤非精英的原版普通僵尸（MustNotBeElite，满血、墓碑出土）。
 			MagicSpellCatalog.Register(new SpellDefinition

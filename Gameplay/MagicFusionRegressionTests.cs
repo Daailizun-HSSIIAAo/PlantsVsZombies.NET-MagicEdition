@@ -150,11 +150,11 @@ namespace MagicEdition.Gameplay
 					Id = Owner + ":recipe", OwnerId = Owner, ResultSpellId = Owner + ":product", Materials = new List<string> { a.Id, b.Id }
 				});
 				SpellDefinition old = Spell("product", "fire", passive: false);
-				bool lateOk = old.FusionOnly && old.SchoolId == SpellFusion.SchoolId && old.Power == 1.5f;
+				bool lateOk = old.FusionOnly && old.SchoolId == SpellFusion.SchoolId && old.Power == 2f;
 				SpellDefinition product = Spell("product", "wind", passive: false);
 				MagicSelfTest.Check("R14 late and replacement definitions get product metadata",
 					lateOk && !old.FusionOnly && old.SchoolId == "fire" && old.Power == 1f
-					&& product.FusionOnly && product.SchoolId == SpellFusion.SchoolId && product.Power == 1.5f);
+					&& product.FusionOnly && product.SchoolId == SpellFusion.SchoolId && product.Power == 2f);
 
 				object z = MagicSelfTest.AddZombie(src, 300, 1, 300, 160, 12004);
 				object restored = MagicSelfTest.AddZombie(dst, 300, 1, 300, 160, 12004);

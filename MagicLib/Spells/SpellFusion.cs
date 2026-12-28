@@ -275,7 +275,9 @@ namespace MagicEdition.Spells
 
 		/// <summary>
 		/// 同步合成产物派系与直选限制，仅对未显式设定法强（HasExplicitPower == false）的产物推断法强。
-		/// 产物法强 = 各原料有效法强的乘积 × 原料数量对应的默认抽取倍率（ZombieSpellRollModule.GetCostMultiplier(null, 原料数 - 1)：2 个 ×1.5、3 个 ×2.25、4 个 ×3.375……）。
+		/// 产物法强 = ceil( Σ各原料有效法强 × 原料数量对应的默认总倍率 )，即复用抽法术累计费用公式但去掉基础点数：
+		/// ZombieSpellRollModule.GetCostMultiplier(null, 原料数 - 1)，原料数 1..5 默认倍率为 1、1、1.5、2、2.5。
+		/// 例：2 个原料 Power 1.0 + 1.5 = 2.5，总倍率 1 → ceil(2.5)=3；3 个原料 Power 1、1.2、1.5 之和 3.7 ×1.5=5.55 → ceil=6。
 		/// 若某原料也是未显式设定法强的合成产物，则先递归推断该原料的法强（含环状配方保护）。
 		/// </summary>
 		public static void RefreshInferredPowers()
@@ -347,11 +349,11 @@ namespace MagicEdition.Spells
 			if (recipe == null || recipe.Materials == null || recipe.Materials.Count == 0) return 1f;
 			string resultKey = recipe.ResultSpellId;
 			if (!visiting.Add(resultKey)) return 1f; // 环状配方保护：环上回退 1 防止死循环
-			double product = 1d;
+			double sum = 0d;
 			foreach (string mid in recipe.Materials)
 			{
 				SpellDefinition mat = MagicSpellCatalog.Get(mid);
-				double mp = 1d;
+				double mp = 0d;
 				if (mat != null)
 				{
 					if (mat.HasExplicitPower) mp = mat.Power;
@@ -364,15 +366,17 @@ namespace MagicEdition.Spells
 					}
 				}
 				if (double.IsNaN(mp) || double.IsInfinity(mp) || mp < 0d) mp = 0d;
-				product *= mp;
-				if (product >= float.MaxValue) { product = float.MaxValue; break; }
+				sum += mp;
+				if (sum >= float.MaxValue) { sum = float.MaxValue; break; }
 			}
 			visiting.Remove(resultKey);
-			float mul = ZombieSpellRollModule.GetCostMultiplier(null, recipe.Materials.Count - 1); // 2 个原料取第2抽倍率 1.5，3 个取第3抽倍率 2.25……
-			double total = product * (double)mul;
-			if (double.IsNaN(total) || total < 0d) return 0f;
-			if (double.IsInfinity(total) || total > float.MaxValue) return float.MaxValue;
-			return (float)total;
+			float mul = ZombieSpellRollModule.GetCostMultiplier(null, recipe.Materials.Count - 1); // 1..5 个原料：1、1、1.5、2、2.5
+			double raw = sum * (double)mul;
+			if (double.IsNaN(raw) || raw <= 0d) return 0f;
+			if (double.IsInfinity(raw) || raw > float.MaxValue) return float.MaxValue;
+			double inferred = Math.Ceiling(raw - 1e-6); // 只对最终累计法强取整，不乘任何基础点数
+			if (double.IsNaN(inferred) || inferred <= 0d) return 0f;
+			return inferred >= float.MaxValue ? float.MaxValue : (float)inferred;
 		}
 
 		private static string CanonicalSpellId(string raw)

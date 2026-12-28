@@ -185,8 +185,8 @@ namespace MagicEdition.Gameplay
 			SpellDefinition impMarketDef = MagicSpellCatalog.Get(MagicNormalZombieContent.SpellImpMarket);
 			SpellDefinition zombieMarketDef = MagicSpellCatalog.Get(MagicNormalZombieContent.SpellZombieMarket);
 			bool powersOk = impMarketDef != null && Math.Abs(impMarketDef.Power - 1.5f) < 1e-5f
-				&& zombieMarketDef != null && !zombieMarketDef.HasExplicitPower && Math.Abs(zombieMarketDef.Power - 2.25f) < 1e-4f;
-			MagicSelfTest.Check("NZ06 content registration (4 spells/fusion recipe/plant burn status/4 archetypes; imp uses vanilla directly) + xiaogui_naoshi Power=1.5, jiangshi_naoshi has no explicit Power and inferred 1.0×1.5×1.5=2.25", spells && recipe && status && archetypes && powersOk);
+				&& zombieMarketDef != null && !zombieMarketDef.HasExplicitPower && Math.Abs(zombieMarketDef.Power - 3f) < 1e-4f;
+			MagicSelfTest.Check("NZ06 content registration (4 spells/fusion recipe/plant burn status/4 archetypes; imp uses vanilla directly) + xiaogui_naoshi Power=1.5, jiangshi_naoshi has no explicit Power and inferred ceil((1.0+1.5)×1)=3.0", spells && recipe && status && archetypes && powersOk);
 
 			// ---- NZ06b 小鬼直接召唤原版，不继承普通僵尸行为（没有 1/3 临界呆立锁血特性），且必为非精英 ----
 			ModZombieArchetypeDefinition normalDef = ModContentRegistry.GetZombieArchetype(ModContentRegistry.GetZombieArchetypeId(MagicNormalZombieContent.SummonedNormalId));
@@ -240,19 +240,19 @@ namespace MagicEdition.Gameplay
 				List<SpellDefinition> draw1b = ZombieSpellRollModule.RollSpells(rule1, 1, 4, true, () => 0.99, out spent1b);
 				List<SpellDefinition> draw2a = ZombieSpellRollModule.RollSpells(rule2, 2, 4, true, () => 0.0, out spent2a);
 				List<SpellDefinition> draw2b = ZombieSpellRollModule.RollSpells(rule2, 2, 4, true, () => 0.99, out spent2b);
-				// 计费口径：每次抽取 = ceil(基础点数 × 该法术法强 × 当次倍率)，逐次累计。
-				// 精英1基础1：尸界唤生1.0、小鬼闹市1.5；抽1个时费用按实际抽中为1或2；抽2个时累计为1+3=4或2+2=4。
-				// 精英2基础2：点火1.2，单抽 ceil(2×1.2)=3。
+				// 计费口径：累计费用 = ceil(基础点数 × Σ抽中法术Power × 总抽取数量倍率)，与顺序无关；1个倍率1、2个倍率1。
+				// 精英1基础1：尸界唤生1.0、小鬼闹市1.5；抽1个时为ceil(1×Power×1)=1或2；抽2个时为ceil(1×(1.0+1.5)×1)=ceil(2.5)=3。
+				// 精英2基础2：点火1.2，单抽 ceil(2×1.2×1)=3。
 				bool draw1Ok = draw1a.Count == 2 && draw1a.Select(d => d.Id).Distinct(StringComparer.OrdinalIgnoreCase).Count() == 2
 					&& draw1a.All(d => d.Id == MagicNormalZombieContent.SpellSummonNormal || d.Id == MagicNormalZombieContent.SpellImpMarket)
-					&& spent1a == 4
+					&& spent1a == 3
 					&& draw1b.Count == 1
 					&& (draw1b[0].Id == MagicNormalZombieContent.SpellSummonNormal || draw1b[0].Id == MagicNormalZombieContent.SpellImpMarket)
 					&& spent1b == (draw1b[0].Id == MagicNormalZombieContent.SpellSummonNormal ? 1 : 2);
 				bool draw2Ok = draw2a.Count == 1 && string.Equals(draw2a[0].Id, MagicNormalZombieContent.SpellIgnite, StringComparison.OrdinalIgnoreCase) && spent2a == 3
 					&& draw2b.Count == 1 && string.Equals(draw2b[0].Id, MagicNormalZombieContent.SpellIgnite, StringComparison.OrdinalIgnoreCase) && spent2b == 3;
 				// 系统1：容量 = 原消耗 + 本波剩余预算。剩余预算为0时：精英1上限1，只买得起法强1.0的尸界唤生，消费1；精英2上限2，点火需3超限 → 抽不到法术。
-				// 精英1剩余预算3（上限4）时两法术均买得起，必抽2个，累计4。
+				// 精英1剩余预算3（上限4）时两法术均买得起，必抽2个，累计3。
 				int spent1z, spent2z, spent1x;
 				List<SpellDefinition> draw1z = ZombieSpellRollModule.RollSpells(rule1, 1, 1, true, () => 0.0, out spent1z);
 				List<SpellDefinition> draw2z = ZombieSpellRollModule.RollSpells(rule2, 2, 2, true, () => 0.0, out spent2z);
@@ -260,7 +260,7 @@ namespace MagicEdition.Gameplay
 				bool minBudgetOk = draw1z.Count == 1 && spent1z == 1
 					&& draw1z[0].Id == MagicNormalZombieContent.SpellSummonNormal
 					&& draw2z.Count == 0 && spent2z == 0
-					&& draw1x.Count == 2 && spent1x == 4;
+					&& draw1x.Count == 2 && spent1x == 3;
 				float ex = ModNativeWorldApi.GridToDesignX(board2, 4, 2);
 				object ez = MagicSelfTest.AddZombie(board2, 370, 2, ex, 200f, 9811);
 				ModZombieContext ectx = Context(ez);
@@ -271,7 +271,7 @@ namespace MagicEdition.Gameplay
 				bool noFixedBindings = SpellBindings.GetAll(board2).Length == 0;
 				bool nz08 = MagicNormalZombieContent.ImpSummonIntervalTicks == 600
 					&& rulesOk && draw1Ok && draw2Ok && minBudgetOk && noFixedBindings;
-				MagicSelfTest.Check("NZ08 elite spell pools random-drawn via roll module default rules (elite1 pool=shijie_huansheng+xiaogui_naoshi / elite2 pool=dianhuo, jiangshi_naoshi excluded), cost = ceil(original cost × total multiplier by spell count) with no separate spell fee: 1 spell ×1 keeps original cost, 2 spells total ×1.5, OnSpawn no fixed bindings, summon interval 600t [draw1a=" + draw1a.Count + "/" + spent1a + " draw1b=" + draw1b.Count + "/" + spent1b + " draw2=" + draw2a.Count + "/" + spent2a + " paidOnly=" + draw1z.Count + "/" + spent1z + "," + draw2z.Count + "/" + spent2z + " extra=" + draw1x.Count + "/" + spent1x + " fixedBindings=" + SpellBindings.GetAll(board2).Length + "]", nz08);
+				MagicSelfTest.Check("NZ08 elite spell pools random-drawn via roll defaults (elite1 shijie+xiaogui / elite2 dianhuo, jiangshi excluded); cost=ceil(base×ΣPower×total-count multiplier), multipliers 1→1,2→1: elite1 one costs1/2 by spell, two cost3; elite2 ignite base2 costs3; Power makes ignite unaffordable at budget2; OnSpawn no fixed bindings, summon interval600t [draw1a=" + draw1a.Count + "/" + spent1a + " draw1b=" + draw1b.Count + "/" + spent1b + " draw2=" + draw2a.Count + "/" + spent2a + " paidOnly=" + draw1z.Count + "/" + spent1z + "," + draw2z.Count + "/" + spent2z + " extra=" + draw1x.Count + "/" + spent1x + " fixedBindings=" + SpellBindings.GetAll(board2).Length + "]", nz08);
 				SpellBindings.ClearBoard(board2);
 
 				// ---- NZ09 亡语死亡僵尸瞄点解析到原行列（不退回第 0 列），并进入原版墓碑出土阶段 ----
@@ -566,7 +566,7 @@ namespace MagicEdition.Gameplay
 					ZombieSpellRollModule.ClearBoard(boardSys1E2);
 				}
 				// 系统1 法强累计计费校验：临时把精英1 两条概率都设为 1（必抽2个），原消耗1、剩余预算3→最终消耗上限4。
-				// 两法术累计均为4（1+ceil(1×1.5×1.5)=4 或 ceil(1×1.5)+ceil(1×1×1.5)=4）；原消耗1已在转化时扣过，钩子返回差额3。
+				// 两法术累计 ceil(1×(1.0+1.5)×总数量2倍率1)=ceil2.5=3，与顺序无关；原消耗1已在转化时扣过，钩子返回差额2。
 				bool sys1ScaleOk = false;
 				bool sys1FuseOk = false;
 				ZombieSpellRollRule origElite1Rule = rule1.Clone();
@@ -585,7 +585,7 @@ namespace MagicEdition.Gameplay
 					int scRet = -1;
 					if (scCtx != null) { ctxT.GetProperty("RemainingBudget").SetValue(scCtx, 3, null); scRet = ZombieSpellRollModule.OnEliteWavesPostSpawn(scCtx); }
 					int scMarkers = 0, scHeld = 0;
-					sys1ScaleOk = scCtx != null && scRet == 3 && RolledSpellsAndStarsOk(boardScale, scz, 2, 2, out scMarkers, out scHeld) && scHeld == 2 && scMarkers == 2;
+					sys1ScaleOk = scCtx != null && scRet == 2 && RolledSpellsAndStarsOk(boardScale, scz, 2, 2, out scMarkers, out scHeld) && scHeld == 2 && scMarkers == 2;
 					// 必抽2个 → 真实绑定合成后只剩僵尸闹市产物，触发器合并 Death|Interval600，星星1颗
 					int scFused = SpellFusion.ProcessBoardBindings(boardScale);
 					List<SpellDefinition> scHeldAfter = ZombieSpellRollModule.GetHeldSpells(boardScale, scz);
@@ -605,7 +605,7 @@ namespace MagicEdition.Gameplay
 					SpellBindings.ClearBoard(boardScale);
 					ZombieSpellRollModule.ClearBoard(boardScale);
 				}
-				MagicSelfTest.Check("NZ13b system1 power cost: elite1 with 2 spells accumulates first cost + second cost×1.5 by each spell Power = total4, hook returns only delta3 on top of original ElitePoints1 already paid", sys1ScaleOk);
+				MagicSelfTest.Check("NZ13b system1 power cost: elite1 with 2 spells total=ceil(1×(1.0+1.5)×2-count multiplier1)=3 regardless of order, hook returns only delta2 on top of original ElitePoints1 already paid", sys1ScaleOk);
 				MagicSelfTest.Check("NZ13c binding fusion works: elite1 holding shijie_huansheng + xiaogui_naoshi fuses into one jiangshi_naoshi binding with merged Death|Interval(600t), materials removed, 1 star marker", sys1FuseOk);
 				MagicSelfTest.Check("NZ13 existing normal/imp/summon archetypes remain excluded from rolling via real elite_waves PostSpawn; elites keep own pools/dynamic triggers/stars; system1 charges Power: elite1 at budget0 only afford summon1, elite2 ignite costs3>budget2 draws none [normalHeld=" + normalHeld + " elite1Held=" + eliteHeld + "/markers=" + markerCount + " elite2Held=" + elite2Held + "/markers=" + markerCount2 + " sys1E1=" + sys1Elite1Held + "/extraReturn=" + sys1Elite1Spent + " sys1E2=" + sys1Elite2Held + "/extraReturn=" + sys1Elite2Spent + "]",
 					normalPoolEmpty && normalNoRoll && ctxT != null && elite1Ok && elite2Ok && sys1Elite1Ok && sys1Elite2Ok);

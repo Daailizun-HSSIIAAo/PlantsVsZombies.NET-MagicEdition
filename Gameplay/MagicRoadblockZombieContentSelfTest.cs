@@ -178,7 +178,7 @@ namespace MagicEdition.Gameplay
 				&& dFx.SchoolId == "wind" && dHf.SchoolId == "wind" && dHx.SchoolId == "comprehensive" && dCf.SchoolId == "wind" && dCs.SchoolId == "space"
 				&& Math.Abs(dFx.Weight - 0.8f) < 0.001f && Math.Abs(dFx.Power - 1.5f) < 0.001f
 				&& Math.Abs(dHf.Weight - 1f) < 0.001f && Math.Abs(dHf.Power - 1f) < 0.001f
-				&& Math.Abs(dHx.Weight - 0.5f) < 0.001f && !dHx.HasExplicitPower && Math.Abs(dHx.Power - 2.25f) < 0.01f
+				&& Math.Abs(dHx.Weight - 0.5f) < 0.001f && !dHx.HasExplicitPower && Math.Abs(dHx.Power - 3f) < 0.01f
 				&& Math.Abs(dCf.Weight - 1f) < 0.001f && Math.Abs(dCf.Power - 2f) < 0.001f
 				&& Math.Abs(dCs.Weight - 1f) < 0.001f && Math.Abs(dCs.Power - 2f) < 0.001f;
 			string rb02Diag = "base=" + spellBaseOk(dFx) + "," + spellBaseOk(dHf) + "," + spellBaseOk(dHx) + "," + spellBaseOk(dCf) + "," + spellBaseOk(dCs)
@@ -188,7 +188,7 @@ namespace MagicEdition.Gameplay
 				+ " cf[" + (dCf != null ? (dCf.SchoolId + "/" + dCf.Weight + "/" + dCf.Power) : "null") + "]"
 				+ " cs[" + (dCs != null ? (dCs.SchoolId + "/" + dCs.Weight + "/" + dCs.Power) : "null") + "]"
 				+ " fxCost=" + (dFx != null && dFx.Cost != null ? dFx.Cost.GetType().Name : "null") + " fxOwner=" + (dFx != null ? dFx.OwnerId : "null");
-			MagicSelfTest.Check("RB02 5 spells registered: fengxing(weight0.8/power1.5/wind), hufeng(1/1/wind), hufeng_suxing(0.5/inferred2.25/comprehensive fusion product), chuifei(1/2/wind), chuansuo(1/2/space); zombie passive no cost [" + rb02Diag + "]", rb02);
+			MagicSelfTest.Check("RB02 5 spells registered: fengxing(weight0.8/power1.5/wind), hufeng(1/1/wind), hufeng_suxing(0.5/inferred3.0/comprehensive fusion product), chuifei(1/2/wind), chuansuo(1/2/space); zombie passive no cost [" + rb02Diag + "]", rb02);
 
 			// ---- RB03 抽取池：路障本体保持不抽；精英1=风行+呼风、精英2=穿梭、精英3=吹飞，费用按法强逐次累计 ----
 			ZombieSpellRollRule ruleVanilla = ZombieSpellRollModule.ResolveEffectiveRule(null, (int)ZombieType.ZOMBIE_TRAFFIC_CONE, 0);
@@ -208,11 +208,11 @@ namespace MagicEdition.Gameplay
 				&& poolOk(rule1, new[] { MagicRoadblockZombieContent.SpellFengxing, MagicRoadblockZombieContent.SpellHufeng })
 				&& poolOk(rule2, new[] { MagicRoadblockZombieContent.SpellChuansuo })
 				&& poolOk(rule3, new[] { MagicRoadblockZombieContent.SpellChuifei })
-				&& draw1a.Count == 2 && spent1a == 4
+				&& draw1a.Count == 2 && spent1a == 3
 				&& draw1b.Count == 1 && spent1b == (draw1b[0].Id == MagicRoadblockZombieContent.SpellFengxing ? 2 : 1)
 				&& draw2a.Count == 1 && string.Equals(draw2a[0].Id, MagicRoadblockZombieContent.SpellChuansuo, StringComparison.OrdinalIgnoreCase) && spent2a == 4
 				&& draw3a.Count == 1 && string.Equals(draw3a[0].Id, MagicRoadblockZombieContent.SpellChuifei, StringComparison.OrdinalIgnoreCase) && spent3a == 6;
-			MagicSelfTest.Check("RB03 spell draw pools: vanilla roadblock remains no roll; elite1=[fengxing,hufeng], elite2=[chuansuo], elite3=[chuifei]; power costs accumulate: elite1 two spells total4 (fengxing1.5/hufeng1), elite2 chuansuo power2 base2 cost4, elite3 chuifei power2 base3 cost6", rb03);
+			MagicSelfTest.Check("RB03 spell draw pools: vanilla roadblock remains no roll; elite1=[fengxing,hufeng], elite2=[chuansuo], elite3=[chuifei]; power costs: elite1 two spells ceil(1×(1.5+1)×1)=3, elite2 chuansuo power2 base2 cost4, elite3 chuifei power2 base3 cost6", rb03);
 
 			// ---- RB04 路障本体 2 倍速（重复 OnSpawn/读档重建不叠乘） ----
 			bool rb04 = false;
