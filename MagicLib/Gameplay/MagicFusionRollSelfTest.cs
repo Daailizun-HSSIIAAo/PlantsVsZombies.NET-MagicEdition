@@ -119,15 +119,15 @@ namespace MagicEdition.Gameplay
 						wRes.Count == 2 && wRes[0].Id == s1.Id && wRes[1].Id == s2.Id && wRes.Select(x => x.Id).Distinct().Count() == wRes.Count);
 
 					// ---- R03 系统1容量筛选+真扣 vs 系统2不考虑点数 ----
-					s1.Power = 1f; s2.Power = 1f; // 费用均为 basePoints(10)*1 = 10
+					s1.Power = 1f; s2.Power = 1f; // 法强1：首次10，第二次 10×1×1.5=15
 					ZombieSpellRollRule budgetRule = new ZombieSpellRollRule { Probabilities = new float[] { 1f, 1f }, MaxDraws = 2, Spells = new List<ZombieSpellPoolEntry> { new ZombieSpellPoolEntry(s1.Id, 1f), new ZombieSpellPoolEntry(s2.Id, 1f) } };
-					List<SpellDefinition> sys1Res = ZombieSpellRollModule.RollSpells(budgetRule, 10, 15, true, () => 0.0, out int sys1Spent);
+					List<SpellDefinition> sys1Res = ZombieSpellRollModule.RollSpells(budgetRule, 10, 25, true, () => 0.0, out int sys1Spent);
 					List<SpellDefinition> sys2Res = ZombieSpellRollModule.RollSpells(budgetRule, 10, 0, false, () => 0.0, out int sys2Spent);
-					// 新口径：按法术总数取一个总倍率乘原消耗：最终消耗 = ceil(原消耗 × 总数倍率)，1个×1→10、2个总共×1.5→15、3个总共×2.25→23。
-					// 容量 0 连原消耗都放不下 -> 0 个；容量 15 恰可负担2个法术的最终消耗 ceil(10×1.5)=15 -> 抽2个总消耗15。
+					// 口径：每次抽取单独按该法术法强和当次倍率计费并累计：第1个 ceil(10×1×1)=10，第2个 ceil(10×1×1.5)=15，共25。
+					// 容量0买不起任何法术 -> 0个；法强1时容量25恰可负担2个；系统2不考虑预算。
 					List<SpellDefinition> sys1ZeroRes = ZombieSpellRollModule.RollSpells(budgetRule, 10, 0, true, () => 0.0, out int sys1ZeroSpent);
-					MagicSelfTest.Check("FR13 system1 scales original cost by total spell-count multiplier (1 spell ×1=10, 2 spells total ×1.5=15; capacity15 fits both) while system2 ignores points",
-						sys1Res.Count == 2 && sys1Spent == 15 && sys2Res.Count == 2 && sys2Spent == 0
+					MagicSelfTest.Check("FR13 system1 charges each drawn spell cumulatively (Power=1: first 10, second 10×1.5=15, total 25; capacity25 fits both) while system2 ignores points",
+						sys1Res.Count == 2 && sys1Spent == 25 && sys2Res.Count == 2 && sys2Spent == 0
 						&& sys1ZeroRes.Count == 0 && sys1ZeroSpent == 0);
 					// 候选为空保留此前已抽到的法术：容量 25 能抽 2 个，但第 3 个高费/超容量停止
 					s1.Power = 0.5f; s2.Power = 2f; // cost 5 and 20
@@ -135,7 +135,7 @@ namespace MagicEdition.Gameplay
 					// 强制先抽 s1：按 Id 字典序稳定排序，s1/s2 字典序由 Guid/字符串决定，用权重把 s2 权重设 0? 权重<=0不入池 -> 直接仅 s1 测保留配置
 					partialRule.Spells = new List<ZombieSpellPoolEntry> { new ZombieSpellPoolEntry(s1.Id, 1f) };
 					List<SpellDefinition> keepOne = ZombieSpellRollModule.RollSpells(partialRule, 10, 15, true, () => 0.0, out int keepSpent);
-					MagicSelfTest.Check("FR14 when all remaining candidates exceed capacity/no fresh spell, keeps already-drawn config (final cost = ceil(10×1)=10, Power no longer adds a separate charge)", keepOne.Count == 1 && keepSpent == 10);
+					MagicSelfTest.Check("FR14 when all remaining candidates exceed capacity/no fresh spell, keeps already-drawn config (Power0.5 single draw cost = ceil(10×0.5×1)=5)", keepOne.Count == 1 && keepSpent == 5);
 
 					// ---- R04 三档优先级：关卡 > 原型/原版 > 全局，逐字段合并 ----
 					ZombieSpellRollModule.ClearAllRules();
@@ -251,6 +251,34 @@ namespace MagicEdition.Gameplay
 						MagicSelfTest.Check("FR17 system1 hook return value: non-elite (no original elite cost paid) gets no spell at capacity 0 and positive final cost when budget sufficient", sys1RetSmallBudget == 0 && sys1RetEnough > 0);
 						MagicSelfTest.Check("FR16 cross-assembly hook + zombie cast pays spell's own SunCost (25/cast deducted) and is blocked when sun insufficient (no waiver) [applied=" + castApplied + ", paidOk=" + paidByDesign + ", poorBlocked=" + blockedWhenPoor + "]",
 							sys2Ret == 0 && paidByDesign && blockedWhenPoor);
+
+						// FR17b 非精英普通僵尸：系统1以僵尸点数（原版点数）为基础，法强2.0使首抽费用翻倍；预算法强不足时抽不到，足够时实扣基础点数×法强。
+						zs.Power = 2f;
+						ZombieSpellRollModule.SetGlobalRule(new ZombieSpellRollRule { Probabilities = new float[] { 1f }, MaxDraws = 1, Spells = new List<ZombieSpellPoolEntry> { new ZombieSpellPoolEntry(zs.Id, 1f) }, CastIntervalTicks = 30 });
+						int normalBasePoints = Math.Max(0, ModContentRegistry.GetVanillaZombiePoints((ZombieType)0, board, 1));
+						int poweredCost = ZombieSpellRollModule.ComputeSpellCost(normalBasePoints, 2f, 1f);
+						ZombieSpellRollModule.ClearBoard(board); SpellBindings.ClearBoard(board);
+						object zpLow = MagicSelfTest.AddZombie(board, 500, 2, 380f, 150f, 7014);
+						object ctxLow = Activator.CreateInstance(ctxT);
+						ctxT.GetProperty("Board").SetValue(ctxLow, board, null); ctxT.GetProperty("Zombie").SetValue(ctxLow, zpLow, null); ctxT.GetProperty("Wave").SetValue(ctxLow, 1, null);
+						ctxT.GetProperty("SystemKind").SetValue(ctxLow, 1, null); ctxT.GetProperty("BaseZombieType").SetValue(ctxLow, 0, null);
+						ctxT.GetProperty("ConvertedToElite").SetValue(ctxLow, false, null); ctxT.GetProperty("FinalArchetypeId").SetValue(ctxLow, 0, null);
+						ctxT.GetProperty("RemainingBudget").SetValue(ctxLow, Math.Max(0, poweredCost - 1), null);
+						int retLow = ZombieSpellRollModule.OnEliteWavesPostSpawn(ctxLow);
+						int heldLow = ZombieSpellRollModule.GetHeldSpells(board, zpLow).Count;
+						ZombieSpellRollModule.ClearBoard(board); SpellBindings.ClearBoard(board);
+						object zpEnough = MagicSelfTest.AddZombie(board, 500, 2, 410f, 150f, 7015);
+						object ctxEnough = Activator.CreateInstance(ctxT);
+						ctxT.GetProperty("Board").SetValue(ctxEnough, board, null); ctxT.GetProperty("Zombie").SetValue(ctxEnough, zpEnough, null); ctxT.GetProperty("Wave").SetValue(ctxEnough, 1, null);
+						ctxT.GetProperty("SystemKind").SetValue(ctxEnough, 1, null); ctxT.GetProperty("BaseZombieType").SetValue(ctxEnough, 0, null);
+						ctxT.GetProperty("ConvertedToElite").SetValue(ctxEnough, false, null); ctxT.GetProperty("FinalArchetypeId").SetValue(ctxEnough, 0, null);
+						ctxT.GetProperty("RemainingBudget").SetValue(ctxEnough, poweredCost, null);
+						int retEnough = ZombieSpellRollModule.OnEliteWavesPostSpawn(ctxEnough);
+						int heldEnough = ZombieSpellRollModule.GetHeldSpells(board, zpEnough).Count;
+						MagicSelfTest.Check("FR17b non-elite zombie points are multiplied by spell Power in system1: normal base=" + normalBasePoints + ", Power2 first draw costs " + poweredCost + "; budget cost-1 yields 0 spells, budget=cost deducts full powered cost and attaches spell [low=" + heldLow + "/" + retLow + " enough=" + heldEnough + "/" + retEnough + "]",
+							poweredCost > normalBasePoints && retLow == 0 && heldLow == 0 && retEnough == poweredCost && heldEnough == 1);
+						zs.Power = 1f;
+						ZombieSpellRollModule.ClearBoard(board); SpellBindings.ClearBoard(board);
 					}
 					else if (hooksT == null && !ModLoader.IsModLoaded("elite_waves") &&
 						!Environment.GetCommandLineArgs().Contains("--magic-require-elite-waves"))
@@ -304,20 +332,20 @@ namespace MagicEdition.Gameplay
 						Probabilities = new float[] { 1f, 1f, 1f }, MaxDraws = 3,
 						Spells = new List<ZombieSpellPoolEntry> { new ZombieSpellPoolEntry(s1.Id, 1f), new ZombieSpellPoolEntry(s2.Id, 1f), new ZombieSpellPoolEntry(s3.Id, 1f) }
 					};
-					// 新口径：按法术总数取总倍率乘原消耗（不是逐个累加）：1个×1→10、2个总共×1.5→15、3个总共×2.25→ceil(22.5)=23。
-					// 容量 22：1个总消耗10≤22、2个总消耗15≤22、3个总消耗23>22 -> 停止，保留2个，最终总消耗15
-					List<SpellDefinition> r22 = ZombieSpellRollModule.RollSpells(stepRule, 10, 22, true, () => 0.0, out int sp22);
-					// 容量 23：3个法术最终总消耗23恰好等于容量 -> 抽满3个，总消耗23
-					List<SpellDefinition> r23 = ZombieSpellRollModule.RollSpells(stepRule, 10, 23, true, () => 0.0, out int sp23);
+					// 口径：各次抽取分别按该次倍率计费后累计：第1个10×1=10、第2个10×1.5=15、第3个ceil(10×2.25)=23，累计25和48。
+					// 容量40：前2个累计10+15=25≤40，第3个还要23但只剩15 -> 停止，保留2个，总消耗25。
+					List<SpellDefinition> r22 = ZombieSpellRollModule.RollSpells(stepRule, 10, 40, true, () => 0.0, out int sp22);
+					// 容量48：3个法术累计10+15+23=48恰好等于容量 -> 抽满3个，总消耗48。
+					List<SpellDefinition> r23 = ZombieSpellRollModule.RollSpells(stepRule, 10, 48, true, () => 0.0, out int sp23);
 					// 系统2：不受倍率/预算影响
 					List<SpellDefinition> rSys2 = ZombieSpellRollModule.RollSpells(stepRule, 10, 0, false, () => 0.0, out int spSys2);
-					// 逐项覆盖：倍率数组按「法术总数-1」取该总数对应的总倍率；另一组设2个法术时总倍率为 0（最终消耗0）
+					// 逐项覆盖：按抽取序号取当次倍率；第2次设0表示该次免费，累计为首次10+0=10。
 					ZombieSpellRollRule ovRule = stepRule.Clone();
-					ovRule.CostMultipliers = new float[] { 1f, 0f }; // 1个总倍率1→消耗10；2个总倍率0→消耗0；3个回退2.25→消耗23>容量10
+					ovRule.CostMultipliers = new float[] { 1f, 0f }; // 第1次倍率1→10；第2次倍率0→0；第3次回退2.25→23但余额0，停止
 					List<SpellDefinition> rZeroCost = ZombieSpellRollModule.RollSpells(ovRule, 10, 10, true, () => 0.0, out int spZeroCost);
 					ZombieSpellRollRule halfRule = stepRule.Clone();
 					halfRule.CostMultipliers = new float[] { 1f, 0.5f };
-					// 覆盖后2个法术总倍率0.5→最终消耗ceil(10×0.5)=5≤容量15；3个回退2.25→总消耗23>15停止 -> 抽2个，总消耗5
+					// 第2次覆盖倍率0.5→该次5；累计首次10+5=15≤容量15；第3次回退2.25→需23>余额0停止 -> 抽2个，总消耗15。
 					List<SpellDefinition> rHalf = ZombieSpellRollModule.RollSpells(halfRule, 10, 15, true, () => 0.0, out int spHalf);
 					// 三档合并：全局改累乘步进为 2，原型层用 CostMultipliers 覆盖第2个为 3；未覆盖的第3个按步进 2^2=4
 					ZombieSpellRollRule mergedMul = ZombieSpellRollRule.Merge(
@@ -327,11 +355,11 @@ namespace MagicEdition.Gameplay
 						&& Math.Abs(ZombieSpellRollModule.GetCostMultiplier(mergedMul, 1) - 3f) < 1e-4f
 						&& Math.Abs(ZombieSpellRollModule.GetCostMultiplier(mergedMul, 2) - 4f) < 1e-4f
 						&& Math.Abs(ZombieSpellRollModule.GetCostMultiplier(halfRule, 2) - 2.25f) < 1e-4f;
-					MagicSelfTest.Check("FR20 total multiplier by spell count scales original cost (1→×1=10, 2→×1.5=15, 3→×2.25=23; capacity22 keeps 2 costing15, capacity23 fits 3 costing23), supports per-item override and 3-tier merge, ignores system2 [r22=" + r22.Count + "/" + sp22 + " r23=" + r23.Count + "/" + sp23 + "]",
-						r22.Count == 2 && sp22 == 15 && r23.Count == 3 && sp23 == 23
+					MagicSelfTest.Check("FR20 per-draw multipliers accumulate (Power=1: costs 10,15,23 -> totals 25 for 2 and 48 for 3; capacity40 keeps 2 costing25, capacity48 fits 3 costing48), supports per-item override and 3-tier merge, ignores system2 [r22=" + r22.Count + "/" + sp22 + " r23=" + r23.Count + "/" + sp23 + "]",
+						r22.Count == 2 && sp22 == 25 && r23.Count == 3 && sp23 == 48
 						&& rSys2.Count == 3 && spSys2 == 0
-						&& rZeroCost.Count == 2 && spZeroCost == 0
-						&& rHalf.Count == 2 && spHalf == 5 && mergeMulOk);
+						&& rZeroCost.Count == 2 && spZeroCost == 10
+						&& rHalf.Count == 2 && spHalf == 15 && mergeMulOk);
 
 					// ---- FR21 合成冲突过滤（默认开启）：产物已抽中则不抽其材料；产物材料已在本次已抽中时则不直接抽产物 ----
 					// 当前已注册配方 a + b -> r（bind_ab）。等权重候选中按指定目标返回随机数 u，精确命中目标项。

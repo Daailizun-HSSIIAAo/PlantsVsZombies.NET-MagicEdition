@@ -29,7 +29,7 @@ namespace MagicEdition.Gameplay
 	{
 		public const int DefaultMaxDraws = 5;
 		public static readonly float[] DefaultProbabilities = new float[] { 1f, 0.5f, 0.2f, 0.1f, 0.1f };
-		/// <summary>默认精英点数累乘步进：第 2 个法术费用 ×1.5，第 3 个在前者基础上再 ×1.5（即 2.25 倍），依此类推。</summary>
+		/// <summary>默认系统1法术点数倍率累乘步进：第 2 次抽取倍率 ×1.5，第 3 次在前者基础上再 ×1.5（即 2.25 倍），依此类推。</summary>
 		public const float DefaultCostStepMultiplier = 1.5f;
 
 		/// <summary>第 1~5 次抽取的独立概率（默认 1, 0.5, 0.2, 0.1, 0.1，可任意单独调整每一项）。链式判定：上一次抽中才抽下一次。</summary>
@@ -44,7 +44,7 @@ namespace MagicEdition.Gameplay
 		public int? CastIntervalTicks = null;
 		/// <summary>系统1（精英点数预算）下，第 2 个法术起每次在前一次倍率基础上累乘的步进倍率（默认 1.5：第1~5个默认倍率为 1、1.5、2.25、3.375、5.0625）。null 向低优先级层回退。</summary>
 		public float? CostStepMultiplier = null;
-		/// <summary>可选：按抽取序号（第1个、第2个……，从索引 0 起）逐项覆盖精英点数的最终倍率（相对基础费用，0 表示本次免费）。数组未覆盖到的序号回退为 CostStepMultiplier 的累乘值。仅影响系统1预算，系统2始终忽略。</summary>
+		/// <summary>可选：按抽取序号（第1个、第2个……，从索引 0 起）逐项覆盖系统1当次抽取的倍率（与法术法强、基础点数相乘，0 表示本次免费）。数组未覆盖到的序号回退为 CostStepMultiplier 的累乘值。仅影响系统1预算，系统2始终忽略。</summary>
 		public float[] CostMultipliers;
 		/// <summary>是否启用抽取的合成冲突过滤（默认 true）：①某配方的产物 F 已被本次抽取抽中，则不再抽该配方的任何材料法术；②候选法术 C 是某配方产物且该配方材料已全部包含在本次已抽中的法术里，则不直接抽 C。</summary>
 		public bool? AvoidFusionDrawConflicts;
@@ -98,10 +98,11 @@ namespace MagicEdition.Gameplay
 	/// <summary>
 	/// 精英/僵尸抽法术子模块（位于 MagicLib，不修改全局僵尸原型定义，只作用于 elite_waves 出怪时抽中的这一只僵尸实例）：
 	/// 通过反射挂接 EliteWaves.EliteWavesPostSpawnHooks：
-	/// - 系统 1（SystemKind=1）：按 链式概率 + 权重 + 不重复 抽取；不额外加收法术费用，而是按最终持有的法术总数取一个总倍率，直接乘到怪物原消耗上：
-	///   最终消耗 = ceil(原消耗 × 法术总数对应的倍率)，1个法术×1、2个法术总共×1.5、3个法术总共×2.25……（GetCostMultiplier(rule, 法术总数-1)）；
-	///   原消耗已在出怪时扣过一次，本模块只把最终消耗与原消耗的差额（>=0）通过钩子返回给 elite_waves，宿主把本波剩余预算修正为「扣最终消耗」，不再出现「原消耗 + 额外一笔法术费」；
-	///   抽取时以「原消耗 + 剩余预算」为最终消耗上限，超过上限的后续抽取直接停止（首抽倍率×1，最终消耗不变，因此必带法术永远可负担）；
+	/// - 系统 1（SystemKind=1）：按 链式概率 + 权重 + 不重复 抽取；每次抽中单独计费：当次费用 = ceil(基础点数 × 该法术法强 Power × 当次抽取倍率)，多次抽中累加。
+	///   基础点数：已转化精英取 ElitePoints（转化时已扣原消耗）；非精英/普通僵尸取该原型的 ZombiePoints 或原版动态点数；普通与精英都可抽取。
+	///   系统1每次倍率默认 1、1.5、2.25、3.375、5.0625……（CostMultipliers 可逐次覆盖）。容量上限 = 已扣的精英原消耗 + 本波剩余预算。
+	///   单次费用超过当前剩余容量的候选法术会被过滤；选中后累计真实费用，钩子返回 totalSpent - 已扣精英原消耗（不小于0），由 elite_waves 从本波预算扣除。
+	///   因此法强>1的高强度法术会真实提高精英点数/僵尸点数的法术消耗；已转化精英即便法强<1也不会退回转化时已扣的原消耗。
 	/// - 系统 2（SystemKind=2，含系统1下非预定动态怪）：直接临时抽取（链式概率 + 权重 + 不重复），不考虑精英点数、不校验也不扣除预算；
 	/// 抽中的法术绑定到这只僵尸实例身上定时自动施放（阵营 Zombie）；费用消耗与能否支付完全按法术自身 Cost 设计处理，本模块不做任何豁免。
 	/// </summary>
@@ -306,11 +307,11 @@ namespace MagicEdition.Gameplay
 		/// <summary>
 		/// 纯抽取算法（无副作用、不写存档、不依赖棋盘，便于自检与复用）：
 		/// - 第 i 次抽取独立概率 probs[i-1]：若概率 &lt;= 0 或随机判定未中，立即停止后续所有抽取（必须上一次抽中才抽下一次）；
-		/// - useBudget=true 时总消耗 = ceil(basePoints × 法术总数对应的倍率)：持有 n 个法术时取 GetCostMultiplier(rule, n-1)（默认 1 个×1、2 个总共×1.5、3 个总共×2.25，不是把逐个倍率相加），
-		///   basePoints 是怪物原消耗；不把法术作为额外一笔费用加在原消耗上，而是用这个总倍率直接放大原消耗；
-		/// - remainingCapacity 是这只怪可用于最终消耗的总点数上限（含原消耗）：每次尝试抽取前先算「若再抽中第 i 个（总数变为 i+1），最终消耗 ceil(basePoints × GetCostMultiplier(rule, i)) 是否 ≤ remainingCapacity」，超过则停止追加抽取并保留当前配置；
-		/// - 候选 = 法术表中「未在本只怪抽中过 + 权重 &gt; 0 + 法术存在 + 未触发合成冲突过滤(AvoidFusionDrawConflicts)」；候选为空立即停止并保留当前配置，否则按权重随机抽 1 个；
-		/// - totalSpent 返回 useBudget=true 时的最终消耗（原消耗 × 法术总数对应总倍率，向上取整）；useBudget=false 时忽略点数、倍率与容量，返回 0。
+		/// - useBudget=true 时逐次计费并累计：第 i 次抽中法术的当次费用 = ceil(basePoints × 该法术 Power × GetCostMultiplier(rule, i))；Power 为NaN/Inf/负数按0，倍率非法/负数按0。
+		///   basePoints 是僵尸点数或精英点数；默认倍率 1、1.5、2.25……，多次抽中是各次费用之和而不是只乘一次总数倍率；
+		/// - remainingCapacity 是该怪可用的总点数上限：每次抽取只在「当次费用 ≤ 上限 - 已累计消耗」的候选里按权重抽；买不起当前随机到的法术时只跳过该候选，候选为空才停止并保留已抽结果；
+		/// - 候选 = 法术表中「未在本只怪抽中过 + 权重 &gt; 0 + 法术存在 + 未触发合成冲突过滤(AvoidFusionDrawConflicts) +（启用预算时）当次费用不超过剩余容量」；候选为空立即停止并保留当前配置，否则按权重随机抽 1 个；
+		/// - totalSpent 返回 useBudget=true 时已累计的实际点数消耗（封顶 int.MaxValue）；useBudget=false 时忽略点数、法强、倍率与容量，返回 0。
 		/// </summary>
 		public static List<SpellDefinition> RollSpells(ZombieSpellRollRule rule, int basePoints, int remainingCapacity, bool useBudget, Func<double> nextUnit, out int totalSpent)
 		{
@@ -354,19 +355,16 @@ namespace MagicEdition.Gameplay
 					if (u >= p) break; // 本次未中 -> 链式终止，后面不再抽
 				}
 
+				// 每次抽取分别计费：当次费用 = ceil(基础点数 × 该法术法强 × 当次抽取倍率)，多次抽中累计求和。
+				// 预算不足的候选法术被筛掉，但其他更便宜/法强更低的候选仍可能抽中；一个都不买得起才停止。
+				long capLeft = useBudget ? Math.Max(0L, (long)capStart - spent) : int.MaxValue;
 				float drawMul = useBudget ? GetCostMultiplier(rule, i) : 1f;
-				// 新机制：按最终法术总数取一个总倍率乘原消耗，不是逐个累加：1个×1、2个总共×1.5、3个总共×2.25（GetCostMultiplier 默认序列已是累计幂）。
-				// 若再抽中第 i 个（总数 i+1），总倍率就是 GetCostMultiplier(rule, i)；超过「原消耗+剩余预算」上限则停止追加。
-				if (useBudget)
-				{
-					int projected = ComputeSpellCost(basePoints, 1f, drawMul);
-					if (projected > capStart) break;
-				}
 				List<ZombieSpellPoolEntry> candidates = new List<ZombieSpellPoolEntry>();
 				foreach (ZombieSpellPoolEntry e in pool)
 				{
 					if (used.Contains(e.SpellId)) continue;
 					SpellDefinition def = MagicSpellCatalog.Get(e.SpellId);
+					if (useBudget && ComputeSpellCost(basePoints, def.Power, drawMul) > capLeft) continue;
 					if (GetEffectiveWeight(e) <= 0d) continue; // 法术表权重或法术默认权重为 0：本轮不参与权重随机
 					if (fusionFilter && IsFusionDrawBlocked(def, results, fusionRecipes)) continue; // 合成冲突过滤
 					candidates.Add(e);
@@ -391,7 +389,9 @@ namespace MagicEdition.Gameplay
 				used.Add(picked.Id);
 				if (useBudget)
 				{
-					spent = ComputeSpellCost(basePoints, 1f, drawMul);
+					int pickCost = ComputeSpellCost(basePoints, picked.Power, drawMul);
+					long next = (long)spent + pickCost;
+					spent = next >= int.MaxValue ? int.MaxValue : (int)next;
 				}
 			}
 			totalSpent = useBudget ? spent : 0;
@@ -522,9 +522,10 @@ namespace MagicEdition.Gameplay
 				if (rule == null || rule.Enabled == false || rule.Spells == null || rule.Spells.Count == 0) return 0;
 
 				int basePoints = ResolveBasePoints(board, wave, baseType, currentArch);
-				// elite_waves 系统1 在 RunPostSpawnHooks 之前已按精英 ElitePoints 扣过「原消耗」；本模块的新计费口径是：
-				// 最终消耗 = ceil(原消耗 × 法术总数对应倍率)，不再额外加一笔法术费。因此把原消耗加回容量作为「最终消耗上限」，
-				// RollSpells 返回最终消耗后，这里只返回与已扣原消耗的差额（>=0），宿主修正后的净扣费 = 原消耗 + 差额 = 最终消耗。
+				// elite_waves 系统1 在 RunPostSpawnHooks 之前已按精英 ElitePoints 扣过「原消耗」。本模块以该原消耗作为已转化精英的基础点数；
+				// 未转化的普通/非精英僵尸没有已扣原消耗，则以 ZombiePoints（或原版点数）为基础。
+				// 每抽中一个法术按 ceil(基础点数 × 该法术 Power × 当次倍率) 累计；把已扣原消耗加回容量上限后，
+				// 返回 totalSpent - originalPaid（>=0）作为额外消耗，宿主净扣 = 已扣原消耗 + 额外消耗。
 				int originalPaid = 0;
 				if (useBudget && converted && finalArch > 0)
 				{
@@ -537,7 +538,7 @@ namespace MagicEdition.Gameplay
 				if (rolled.Count > 0) AttachSpellsToZombie(board, zombie, rolled, rule.CastIntervalTicks ?? 180);
 
 				if (!useBudget) return 0; // 系统2不考虑精英点数、不扣预算
-				// 未转化精英（原消耗未由精英系统扣过）时 originalPaid=0，返回完整最终消耗；已转化精英只返回超出原消耗的差额，不重复扣原消耗。
+				// 普通/未转化精英 originalPaid=0，返回完整累计法术消耗；已转化精英只返回超出已扣 ElitePoints 的差额，不重复扣原消耗、也不为低于原消耗的情况退款。
 				return Math.Max(0, totalSpent - originalPaid);
 			}
 			catch (Exception ex)

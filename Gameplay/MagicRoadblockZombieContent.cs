@@ -637,18 +637,18 @@ namespace MagicEdition.Gameplay
 
 		private static void RegisterDefaultZombieSpellRule()
 		{
-			ZombieSpellRollRule noRoll = new ZombieSpellRollRule { Spells = new List<ZombieSpellPoolEntry>() };
-			ZombieSpellRollModule.SetVanillaZombieRule(ZombieType.ZOMBIE_TRAFFIC_CONE, noRoll);
+			// 非精英路障也可抽取法术：候选为四系可直接抽取的风/空间法术；合成产物呼风速行不进入随机池。
+			ZombieSpellRollModule.SetVanillaZombieRule(ZombieType.ZOMBIE_TRAFFIC_CONE, BuildSpellDrawRule(SpellFengxing, SpellHufeng, SpellChuansuo, SpellChuifei));
 			int elite1Arch = ModContentRegistry.GetZombieArchetypeId(Elite1Id);
-			if (elite1Arch > 0) ZombieSpellRollModule.SetArchetypeRule(elite1Arch, BuildEliteSpellDrawRule(SpellFengxing, SpellHufeng));
+			if (elite1Arch > 0) ZombieSpellRollModule.SetArchetypeRule(elite1Arch, BuildSpellDrawRule(SpellFengxing, SpellHufeng));
 			int elite2Arch = ModContentRegistry.GetZombieArchetypeId(Elite2Id);
-			if (elite2Arch > 0) ZombieSpellRollModule.SetArchetypeRule(elite2Arch, BuildEliteSpellDrawRule(SpellChuansuo));
+			if (elite2Arch > 0) ZombieSpellRollModule.SetArchetypeRule(elite2Arch, BuildSpellDrawRule(SpellChuansuo));
 			int elite3Arch = ModContentRegistry.GetZombieArchetypeId(Elite3Id);
-			if (elite3Arch > 0) ZombieSpellRollModule.SetArchetypeRule(elite3Arch, BuildEliteSpellDrawRule(SpellChuifei));
+			if (elite3Arch > 0) ZombieSpellRollModule.SetArchetypeRule(elite3Arch, BuildSpellDrawRule(SpellChuifei));
 		}
 
-		/// <summary>精英候选池规则：完全基于 ZombieSpellRollModule 默认抽取规则（链式概率/权重/不重复/默认费用倍率），只替换候选法术池。</summary>
-		private static ZombieSpellRollRule BuildEliteSpellDrawRule(params string[] spellIds)
+		/// <summary>普通/精英通用候选池规则：完全基于 ZombieSpellRollModule 默认抽取规则（链式概率/权重/不重复/费用倍率），只替换候选法术池。</summary>
+		private static ZombieSpellRollRule BuildSpellDrawRule(params string[] spellIds)
 		{
 			ZombieSpellRollRule rule = ZombieSpellRollRule.CreateDefault();
 			rule.Spells = new List<ZombieSpellPoolEntry>();
