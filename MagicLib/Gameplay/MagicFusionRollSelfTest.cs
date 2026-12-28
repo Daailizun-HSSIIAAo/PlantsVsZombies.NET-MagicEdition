@@ -433,7 +433,7 @@ namespace MagicEdition.Gameplay
 						&& rRule2.Count == 2 && rRule2.Any(x => x.Id == a.Id) && rRule2.Any(x => x.Id == b.Id) && !rRule2.Any(x => x.Id == r.Id)
 						&& partialNotBlocked && fusionSwitchOk);
 
-					// ---- FR22 合成法术未显式设定法强时自动推断：ceil(Σ原料有效法强 × 总数量倍率)，不含基础点数；2个倍率1、3个倍率1.5，支持递归/显式覆盖 ----
+					// ---- FR22 合成法术未显式设定法强时自动推断：Σ原料有效法强 × 总数量倍率，不含基础点数且不取整；2个倍率1、3个倍率1.5，支持递归/显式覆盖 ----
 					SpellDefinition mA = MakeSpell("fp_ma"), mB = MakeSpell("fp_mb"), mC = MakeSpell("fp_mc"), mD = MakeSpell("fp_md");
 					mA.Power = 1.2f; mB.Power = 0.5f; mC.Power = 2.0f; mD.Power = 4.0f;
 					SpellDefinition mid = MakeSpell("fp_mid"), top = MakeSpell("fp_top"), expR = MakeSpell("fp_expr");
@@ -449,8 +449,8 @@ namespace MagicEdition.Gameplay
 					SpellDefinition jsonExp = MagicSpellCatalog.Get(TestOwner + ":fp_json_explicit"), jsonInf = MagicSpellCatalog.Get(TestOwner + ":fp_json_infer");
 					SpellFusionRecipe rJsonExp = SpellFusion.RegisterRecipe(TestOwner + ":fp_je", new List<string> { mA.Id, mB.Id }, jsonExp.Id);
 					SpellFusionRecipe rJsonInf = SpellFusion.RegisterRecipe(TestOwner + ":fp_ji", new List<string> { mA.Id, mB.Id }, jsonInf.Id);
-					float expInferred = (float)Math.Ceiling((1.2d + 0.5d) * 1d - 1e-6); // ceil(1.7×1)=2
-					float expTop = (float)Math.Ceiling(((double)expInferred + 2d + 4d) * 1.5d - 1e-6); // ceil((2+2+4)×1.5)=12
+					float expInferred = (float)((1.2d + 0.5d) * 1d); // 1.7×1=1.7，保留浮点不取整
+					float expTop = (float)(((double)expInferred + 2d + 4d) * 1.5d); // (1.7+2+4)×1.5=11.55
 					bool baseInfOk = jrPower.Errors.Count == 0
 						&& Math.Abs(mid.Power - expInferred) < 0.001f && !mid.HasExplicitPower
 						&& Math.Abs(top.Power - expTop) < 0.001f
@@ -464,7 +464,7 @@ namespace MagicEdition.Gameplay
 					foreach (SpellFusionRecipe rr in new[] { lateRec, rTop, rExp, rJsonExp, rJsonInf }) if (rr != null) SpellFusion.UnregisterRecipe(rr.Id);
 					MagicSpellCatalog.Unregister(lateRes2.Id); MagicSpellCatalog.Unregister(jsonExp.Id); MagicSpellCatalog.Unregister(jsonInf.Id);
 					MagicSpellCatalog.Unregister(mA.Id); MagicSpellCatalog.Unregister(mB.Id); MagicSpellCatalog.Unregister(mC.Id); MagicSpellCatalog.Unregister(mD.Id);
-					MagicSelfTest.Check("FR22 fusion result without explicit Power infers ceil(sum(material effective Powers)*total-count multiplier), without basePoints (2 materials x1: 1.2+0.5->2; recursive 3 materials x1.5: 2+2+4->12), explicit/JSON override and reset on recipe removal [mid=" + mid.Power + " top=" + top.Power + "]",
+					MagicSelfTest.Check("FR22 fusion result without explicit Power infers sum(material effective Powers)*total-count multiplier WITHOUT ceil/basePoints (2 materials x1: 1.2+0.5->1.7; recursive 3 materials x1.5: (1.7+2+4)*1.5->11.55), explicit/JSON override and reset on recipe removal [mid=" + mid.Power + " top=" + top.Power + "]",
 						baseInfOk && removeOk);
 				}
 				finally

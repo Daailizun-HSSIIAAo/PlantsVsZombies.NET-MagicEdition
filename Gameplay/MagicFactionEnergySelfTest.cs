@@ -92,7 +92,7 @@ namespace MagicEdition.Gameplay
 				SpellDefinition midF = MakeSpell("mid_comp", SpellFusion.SchoolId, 1f);
 				SpellDefinition topF = MakeSpell("top_comp", SpellFusion.SchoolId, 2.4f);
 				SpellDefinition dupF = MakeSpell("dup_comp", SpellFusion.SchoolId, 1.5f);
-				SpellDefinition infComp = MakeSpell("inf_comp", SpellFusion.SchoolId, 1f, false); // 未显式设法强：由 mFire(1) + mWater(1) 推断为 ceil((1+1)×2原料总倍率1)=2
+				SpellDefinition infComp = MakeSpell("inf_comp", SpellFusion.SchoolId, 1f, false); // 未显式设法强：由 mFire(1) + mWater(1) 推断为 (1+1)×2原料总倍率1=2（不取整）
 				SpellFusion.RegisterRecipe(new SpellFusionRecipe { Id = TestOwner + ":r_mid", OwnerId = TestOwner, Materials = new List<string> { mFire.Id, mWater.Id }, ResultSpellId = midF.Id });
 				SpellFusion.RegisterRecipe(new SpellFusionRecipe { Id = TestOwner + ":r_top", OwnerId = TestOwner, Materials = new List<string> { midF.Id, mEarth.Id }, ResultSpellId = topF.Id });
 				SpellFusion.RegisterRecipe(new SpellFusionRecipe { Id = TestOwner + ":r_dup", OwnerId = TestOwner, Materials = new List<string> { mFire.Id, mFire2.Id }, ResultSpellId = dupF.Id });
@@ -107,7 +107,7 @@ namespace MagicEdition.Gameplay
 				ZombieSpellRollModule.AttachSpellsToZombie(board, zFusion, new List<SpellDefinition> { topF });
 				float fBefore = MagicFactionEnergy.GetEnergy(board, "fire"), wBefore = MagicFactionEnergy.GetEnergy(board, "water"), eBefore = MagicFactionEnergy.GetEnergy(board, "earth");
 				Dictionary<string, float> actualGain = MagicFactionEnergy.NotifyZombieDied(board, zFusion);
-				MagicSelfTest.Check("FE03 comprehensive energy recurses leaf factions, uses inferred Power for unset result (ceil((1+1)×1)=2 -> fire/water 2) and explicit Power otherwise",
+				MagicSelfTest.Check("FE03 comprehensive energy recurses leaf factions, uses inferred Power for unset result ((1+1)×1=2, no ceil -> fire/water 2) and explicit Power otherwise",
 					resolveOk && topGain.Count == 3 && Near(topGain["fire"], 2.4f) && Near(topGain["water"], 2.4f) && Near(topGain["earth"], 2.4f)
 					&& dupGain.Count == 1 && Near(dupGain["fire"], 1.5f)
 					&& infGain.Count == 2 && Near(infGain["fire"], 2f) && Near(infGain["water"], 2f)

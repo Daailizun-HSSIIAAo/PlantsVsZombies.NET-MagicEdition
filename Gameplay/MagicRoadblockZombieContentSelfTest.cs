@@ -178,7 +178,7 @@ namespace MagicEdition.Gameplay
 				&& dFx.SchoolId == "wind" && dHf.SchoolId == "wind" && dHx.SchoolId == "comprehensive" && dCf.SchoolId == "wind" && dCs.SchoolId == "space"
 				&& Math.Abs(dFx.Weight - 0.8f) < 0.001f && Math.Abs(dFx.Power - 1.5f) < 0.001f
 				&& Math.Abs(dHf.Weight - 1f) < 0.001f && Math.Abs(dHf.Power - 1f) < 0.001f
-				&& Math.Abs(dHx.Weight - 0.5f) < 0.001f && !dHx.HasExplicitPower && Math.Abs(dHx.Power - 3f) < 0.01f
+				&& Math.Abs(dHx.Weight - 0.5f) < 0.001f && !dHx.HasExplicitPower && Math.Abs(dHx.Power - 2.5f) < 0.01f
 				&& Math.Abs(dCf.Weight - 1f) < 0.001f && Math.Abs(dCf.Power - 2f) < 0.001f
 				&& Math.Abs(dCs.Weight - 1f) < 0.001f && Math.Abs(dCs.Power - 2f) < 0.001f;
 			string rb02Diag = "base=" + spellBaseOk(dFx) + "," + spellBaseOk(dHf) + "," + spellBaseOk(dHx) + "," + spellBaseOk(dCf) + "," + spellBaseOk(dCs)
@@ -188,7 +188,7 @@ namespace MagicEdition.Gameplay
 				+ " cf[" + (dCf != null ? (dCf.SchoolId + "/" + dCf.Weight + "/" + dCf.Power) : "null") + "]"
 				+ " cs[" + (dCs != null ? (dCs.SchoolId + "/" + dCs.Weight + "/" + dCs.Power) : "null") + "]"
 				+ " fxCost=" + (dFx != null && dFx.Cost != null ? dFx.Cost.GetType().Name : "null") + " fxOwner=" + (dFx != null ? dFx.OwnerId : "null");
-			MagicSelfTest.Check("RB02 5 spells registered: fengxing(weight0.8/power1.5/wind), hufeng(1/1/wind), hufeng_suxing(0.5/inferred3.0/comprehensive fusion product), chuifei(1/2/wind), chuansuo(1/2/space); zombie passive no cost [" + rb02Diag + "]", rb02);
+			MagicSelfTest.Check("RB02 5 spells registered: fengxing(weight0.8/power1.5/wind), hufeng(1/1/wind), hufeng_suxing(0.5/inferred2.5/comprehensive fusion product), chuifei(1/2/wind), chuansuo(1/2/space); zombie passive no cost [" + rb02Diag + "]", rb02);
 
 			// ---- RB03 抽取池：路障本体保持不抽；精英1=风行+呼风、精英2=穿梭、精英3=吹飞，费用按法强逐次累计 ----
 			ZombieSpellRollRule ruleVanilla = ZombieSpellRollModule.ResolveEffectiveRule(null, (int)ZombieType.ZOMBIE_TRAFFIC_CONE, 0);

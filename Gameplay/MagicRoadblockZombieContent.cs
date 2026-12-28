@@ -503,7 +503,7 @@ namespace MagicEdition.Gameplay
 				Effect = new ActionEffect(ctx => CastHufeng(ctx))
 			});
 
-			// 呼风速行：风行 + 呼风合成产物（法强自动推断 = ceil((1.5 + 1.0) × 2原料倍率1) = ceil(2.5) = 3.0）
+			// 呼风速行：风行 + 呼风合成产物（法强自动推断不取整 = (1.5 + 1.0) × 2原料倍率1 = 2.5）
 			MagicSpellCatalog.Register(new SpellDefinition
 			{
 				OwnerId = OwnerId, Id = SpellHufengSuXing, Name = "呼风速行",

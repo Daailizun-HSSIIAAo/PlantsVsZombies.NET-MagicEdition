@@ -89,7 +89,7 @@ namespace MagicEdition.Spells
 		/// <summary>派系注册 Id（默认与 School 枚举小写一致；第三方可注册自定义派系 Id）。</summary>
 		public string SchoolId = "arcane";
 		private float mPower = 1f;
-		/// <summary>法术强度（浮点，默认 1.0）：用于僵尸/精英抽法术容量与点数消耗（累计费用 = ceil(基础点数 × ΣPower × 总数量倍率)）、击杀能量（能量 += Power）与星星颜色；JSON 字段 "power"。合成产物未显式设定时由 SpellFusion 复用该累计公式但去掉基础点数：ceil(Σ原料Power × 原料数量倍率)（1..5 个原料 ×1、1、1.5、2、2.5）自动推断并写入。</summary>
+		/// <summary>法术强度（浮点，默认 1.0）：用于僵尸/精英抽法术容量与点数消耗（累计费用 = ceil(基础点数 × ΣPower × 总数量倍率)）、击杀能量（能量 += Power）与星星颜色；JSON 字段 "power"。合成产物未显式设定时由 SpellFusion 复用累计法强公式但去掉基础点数与取整：Σ原料Power × 原料数量倍率（1..5 个原料 ×1、1、1.5、2、2.5）自动推断并写入。</summary>
 		public float Power
 		{
 			get { return mPower; }

@@ -185,8 +185,8 @@ namespace MagicEdition.Gameplay
 			SpellDefinition impMarketDef = MagicSpellCatalog.Get(MagicNormalZombieContent.SpellImpMarket);
 			SpellDefinition zombieMarketDef = MagicSpellCatalog.Get(MagicNormalZombieContent.SpellZombieMarket);
 			bool powersOk = impMarketDef != null && Math.Abs(impMarketDef.Power - 1.5f) < 1e-5f
-				&& zombieMarketDef != null && !zombieMarketDef.HasExplicitPower && Math.Abs(zombieMarketDef.Power - 3f) < 1e-4f;
-			MagicSelfTest.Check("NZ06 content registration (4 spells/fusion recipe/plant burn status/4 archetypes; imp uses vanilla directly) + xiaogui_naoshi Power=1.5, jiangshi_naoshi has no explicit Power and inferred ceil((1.0+1.5)×1)=3.0", spells && recipe && status && archetypes && powersOk);
+				&& zombieMarketDef != null && !zombieMarketDef.HasExplicitPower && Math.Abs(zombieMarketDef.Power - 2.5f) < 1e-4f;
+			MagicSelfTest.Check("NZ06 content registration (4 spells/fusion recipe/plant burn status/4 archetypes; imp uses vanilla directly) + xiaogui_naoshi Power=1.5, jiangshi_naoshi has no explicit Power and inferred (1.0+1.5)×1=2.5 without rounding", spells && recipe && status && archetypes && powersOk);
 
 			// ---- NZ06b 小鬼直接召唤原版，不继承普通僵尸行为（没有 1/3 临界呆立锁血特性），且必为非精英 ----
 			ModZombieArchetypeDefinition normalDef = ModContentRegistry.GetZombieArchetype(ModContentRegistry.GetZombieArchetypeId(MagicNormalZombieContent.SummonedNormalId));
