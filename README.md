@@ -206,7 +206,7 @@ cd 'D:\PlantsVsZombies.NET\DotNETPvZ_DX_PC\bin\Release\net10.0-windows'
 `spells.json` 根字段 `schemaVersion: 1`，支持资源、状态、反应、法术、金币、格位物品、
 僵尸原型、植物、子弹、VFX、形态绑定与 `locale` 等数据段。加载器具备错误隔离与严格报告
 （未知 effect target / op 写入 `Errors`，未知根或法术字段写入 `Warnings`），并对全部
-`statusId`、`resourceId` 与资源公式引用做全量交叉校验。法术还支持 `"power"`（法术强度，默认 1.0）与 `"fusionOnly"`（仅合成获得、禁直接选入），见 6.5 节。
+`statusId`、`resourceId` 与资源公式引用做全量交叉校验。法术还支持 `"power"`（法术强度，默认 1.0）与 `"fusionOnly"`（仅合成获得、禁直接选入），见 6.5 节。状态定义支持 `"polarity"`：`Buff`（增益）、`Debuff`（负面）或 `Neutral`（中性，缺省值）；现有 `burn/poisoned/frostbite/cursed/shocked` 为 `Debuff`，`ward` 为 `Buff`。
 
 ### 4.1 成长与公式
 

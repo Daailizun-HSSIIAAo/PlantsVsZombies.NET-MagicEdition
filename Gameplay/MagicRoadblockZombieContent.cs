@@ -453,6 +453,7 @@ namespace MagicEdition.Gameplay
 			{
 				OwnerId = OwnerId, Id = SpeedStatusId, Name = "风之加速（僵尸）",
 				TargetEntity = ModStatusTarget.Zombie,
+				Polarity = ModStatusPolarity.Buff,
 				DurationTicks = FengxingAuraWindowTicks,
 				MaxStacks = 1,
 				StackMode = ModStatusStackMode.Refresh,
@@ -464,6 +465,7 @@ namespace MagicEdition.Gameplay
 			{
 				OwnerId = OwnerId, Id = ChuifeiSlowStatusId, Name = "吹飞迟缓（僵尸）",
 				TargetEntity = ModStatusTarget.Zombie,
+				Polarity = ModStatusPolarity.Debuff,
 				DurationTicks = ChuifeiSlowDurationTicks,
 				MaxStacks = 1,
 				StackMode = ModStatusStackMode.Refresh,

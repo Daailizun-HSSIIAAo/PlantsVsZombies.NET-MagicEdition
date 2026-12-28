@@ -176,7 +176,8 @@ namespace MagicEdition.Gameplay
 				&& MagicSpellCatalog.Get(MagicNormalZombieContent.SpellZombieMarket) != null
 				&& MagicSpellCatalog.Get(MagicNormalZombieContent.SpellIgnite) != null;
 			bool recipe = Array.Exists(SpellFusion.GetRecipes(), r => r != null && r.Id == MagicNormalZombieContent.RecipeZombieMarket);
-			bool status = ModStatusRegistry.GetStatusDefinition(MagicNormalZombieContent.BurnStatusId) != null;
+			ModStatusDefinition burnStatusDef = ModStatusRegistry.GetStatusDefinition(MagicNormalZombieContent.BurnStatusId);
+			bool status = burnStatusDef != null && burnStatusDef.IsDebuff;
 			bool archetypes = ModContentRegistry.GetZombieArchetypeId(MagicNormalZombieContent.Elite1Id) > 0
 				&& ModContentRegistry.GetZombieArchetypeId(MagicNormalZombieContent.Elite2Id) > 0
 				&& ModContentRegistry.GetZombieArchetypeId(MagicNormalZombieContent.SummonedNormalId) > 0

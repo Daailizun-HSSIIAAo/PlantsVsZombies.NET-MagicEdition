@@ -276,6 +276,7 @@ namespace MagicEdition.Spells
 							def.Id = Str(o, "id", string.Empty); def.Name = Loc(o["name"], def.Id);
 							def.DurationTicks = Int(o, "durationTicks", 100); def.MaxStacks = Int(o, "maxStacks", 1);
 							string stack = Str(o, "stackMode", "Refresh"); ModStatusStackMode sm; if (Enum.TryParse<ModStatusStackMode>(stack, true, out sm)) def.StackMode = sm;
+							string polarity = Str(o, "polarity", "Neutral"); ModStatusPolarity mp; if (Enum.TryParse<ModStatusPolarity>(polarity, true, out mp)) def.Polarity = mp;
 							def.SpeedMultiplier = Float(o, "speedMultiplier", 1f); def.DamagePerTick = Int(o, "damagePerTick", 0); def.TickIntervalTicks = Int(o, "tickIntervalTicks", 0);
 							def.ApplyChill = Bool(o, "applyChill", false); def.HealPerTick = Int(o, "healPerTick", 0); def.DamageReduction = Float(o, "damageReduction", 0f);
 							def.PersistAcrossSave = Bool(o, "persistAcrossSave", true);

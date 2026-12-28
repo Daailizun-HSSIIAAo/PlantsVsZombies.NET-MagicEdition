@@ -33,6 +33,15 @@ namespace MagicEdition.Gameplay
 					MagicSelfTest.Check("FR01 JSON parses power (2.5) and fusionOnly [errs=" + (jr != null ? string.Join("|", jr.Errors.ToArray()) : "null") + " id=" + (jp != null ? jp.Id + " p=" + jp.Power + " f=" + jp.FusionOnly : "null") + "]", jr.Errors.Count == 0 && jp != null && Math.Abs(jp.Power - 2.5f) < 0.001f && jp.FusionOnly);
 					MagicSpellCatalog.Unregister(TestOwner + ":json_p");
 
+					// ---- F01b 状态极性 JSON：Buff/Debuff 可显式定义，省略默认 Neutral ----
+					MagicLoadReport pr = MagicContentLoader.LoadJson("{\"statuses\":[{\"id\":\"pol_buff\",\"durationTicks\":20,\"polarity\":\"Buff\"},{\"id\":\"pol_debuff\",\"durationTicks\":20,\"polarity\":\"Debuff\"},{\"id\":\"pol_neutral\",\"durationTicks\":20}]}", "selftest_polarity", TestOwner);
+					ModStatusDefinition polB = ModStatusRegistry.GetStatusDefinition("pol_buff"), polD = ModStatusRegistry.GetStatusDefinition("pol_debuff"), polN = ModStatusRegistry.GetStatusDefinition("pol_neutral");
+					bool polarityLoadOk = pr != null && pr.Errors.Count == 0 && polB != null && polB.Polarity == ModStatusPolarity.Buff && polB.IsBuff && !polB.IsDebuff
+						&& polD != null && polD.Polarity == ModStatusPolarity.Debuff && polD.IsDebuff && !polD.IsBuff
+						&& polN != null && polN.Polarity == ModStatusPolarity.Neutral && !polN.IsBuff && !polN.IsDebuff;
+					bool builtinPolarityOk = ModStatusRegistry.GetStatusDefinition(ModStatusRegistry.ZombieChillStatusId).IsDebuff && ModStatusRegistry.GetStatusDefinition(ModStatusRegistry.ZombieButterStatusId).IsDebuff && ModStatusRegistry.GetStatusDefinition(ModStatusRegistry.ZombieFreezeStatusId).IsDebuff;
+					MagicSelfTest.Check("FR01b status polarity: JSON Buff/Debuff parsed, omitted defaults Neutral; native zombie chill/butter/freeze Debuff [errs=" + (pr != null ? string.Join("|", pr.Errors.ToArray()) : "null") + "]", polarityLoadOk && builtinPolarityOk);
+
 					// ---- F02 综合派系 / 配方注册自动标记 ----
 					SpellFusion.RegisterRecipe("fr_reg", new List<string> { a.Id, b.Id }, r.Id);
 					SpellSchool compSchool = SpellSchoolRegistry.Get(SpellFusion.SchoolId);

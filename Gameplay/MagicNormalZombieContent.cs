@@ -603,6 +603,7 @@ namespace MagicEdition.Gameplay
 			{
 				OwnerId = OwnerId, Id = BurnStatusId, Name = "着火（植物）",
 				TargetEntity = ModStatusTarget.Plant,
+				Polarity = ModStatusPolarity.Debuff,
 				DurationTicks = BurnDurationTicks,
 				MaxStacks = 1,
 				StackMode = ModStatusStackMode.Refresh,

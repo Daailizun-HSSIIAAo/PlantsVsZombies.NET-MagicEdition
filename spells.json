@@ -17,6 +17,7 @@
     {
       "id": "magic_edition:burn",
       "name": "status.magic_edition:burn.name",
+      "polarity": "Debuff",
       "durationTicks": 140,
       "maxStacks": 3,
       "stackMode": "Stack",
@@ -33,6 +34,7 @@
     {
       "id": "magic_edition:poisoned",
       "name": "status.magic_edition:poisoned.name",
+      "polarity": "Debuff",
       "durationTicks": 75,
       "maxStacks": 1,
       "stackMode": "Refresh",
@@ -50,6 +52,7 @@
     {
       "id": "magic_edition:frostbite",
       "name": "status.magic_edition:frostbite.name",
+      "polarity": "Debuff",
       "durationTicks": 100,
       "maxStacks": 1,
       "stackMode": "Refresh",
@@ -65,6 +68,7 @@
     {
       "id": "magic_edition:cursed",
       "name": "status.magic_edition:cursed.name",
+      "polarity": "Debuff",
       "durationTicks": 220,
       "maxStacks": 1,
       "stackMode": "Refresh",
@@ -82,6 +86,7 @@
     {
       "id": "magic_edition:shocked",
       "name": "status.magic_edition:shocked.name",
+      "polarity": "Debuff",
       "durationTicks": 80,
       "maxStacks": 1,
       "stackMode": "Refresh",
@@ -99,6 +104,7 @@
     {
       "id": "magic_edition:ward",
       "name": "status.magic_edition:ward.name",
+      "polarity": "Buff",
       "durationTicks": 180,
       "maxStacks": 1,
       "stackMode": "Refresh",

@@ -174,7 +174,10 @@ namespace MagicEdition.Gameplay
 			SpellDefinition dCs = MagicSpellCatalog.Get(MagicRoadblockZombieContent.SpellChuansuo);
 			Func<SpellDefinition, bool> spellBaseOk = d => d != null && d.UsableBy == SpellUsageFlags.Zombie && d.Activation == SpellActivationMode.Passive
 				&& d.Targeting == SpellTargetingMode.None && d.Cost is NoneCost && d.Effect != null && d.OwnerId == MagicRoadblockZombieContent.OwnerId;
+			ModStatusDefinition windBuffStatus = ModStatusRegistry.GetStatusDefinition(MagicRoadblockZombieContent.SpeedStatusId);
+			ModStatusDefinition windSlowStatus = ModStatusRegistry.GetStatusDefinition(MagicRoadblockZombieContent.ChuifeiSlowStatusId);
 			bool rb02 = spellBaseOk(dFx) && spellBaseOk(dHf) && spellBaseOk(dHx) && spellBaseOk(dCf) && spellBaseOk(dCs)
+				&& windBuffStatus != null && windBuffStatus.IsBuff && !windBuffStatus.IsDebuff && windSlowStatus != null && windSlowStatus.IsDebuff && !windSlowStatus.IsBuff
 				&& dFx.SchoolId == "wind" && dHf.SchoolId == "wind" && dHx.SchoolId == "comprehensive" && dCf.SchoolId == "wind" && dCs.SchoolId == "space"
 				&& Math.Abs(dFx.Weight - 0.8f) < 0.001f && Math.Abs(dFx.Power - 1.5f) < 0.001f
 				&& Math.Abs(dHf.Weight - 1f) < 0.001f && Math.Abs(dHf.Power - 1f) < 0.001f
