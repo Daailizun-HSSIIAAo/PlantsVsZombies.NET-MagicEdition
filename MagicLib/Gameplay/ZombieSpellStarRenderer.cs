@@ -41,6 +41,19 @@ namespace MagicEdition.Gameplay
 		private static readonly int[] sVertX;
 		private static readonly int[] sVertY;
 
+		// 原生僵尸不可见状态判定：反射读取宿主公开字段，避免给 MagicLib 增加编译期宿主内部类型依赖。
+		private static readonly Type sZombieType = typeof(ModZombieContext).Assembly.GetType("Lawn.Zombie");
+		private static readonly FieldInfo sZombiePhaseField = sZombieType != null ? sZombieType.GetField("mZombiePhase", BindingFlags.Public | BindingFlags.Instance) : null;
+		private static readonly FieldInfo sZombieHeightField = sZombieType != null ? sZombieType.GetField("mZombieHeight", BindingFlags.Public | BindingFlags.Instance) : null;
+		private static readonly int sPhaseRisingFromGrave = ZombieEnumValue("ZombiePhase", "PHASE_RISING_FROM_GRAVE");
+		private static readonly int sPhaseDancerRising = ZombieEnumValue("ZombiePhase", "PHASE_DANCER_RISING");
+		private static readonly int sPhaseDiggerTunneling = ZombieEnumValue("ZombiePhase", "PHASE_DIGGER_TUNNELING");
+		private static readonly int sPhaseDiggerTunnelingPauseWithoutAxe = ZombieEnumValue("ZombiePhase", "PHASE_DIGGER_TUNNELING_PAUSE_WITHOUT_AXE");
+		private static readonly int sPhaseDiggerRising = ZombieEnumValue("ZombiePhase", "PHASE_DIGGER_RISING");
+		private static readonly int sPhaseDiggerRiseWithoutAxe = ZombieEnumValue("ZombiePhase", "PHASE_DIGGER_RISE_WITHOUT_AXE");
+		private static readonly int sHeightGettingBungeeDropped = ZombieEnumValue("ZombieHeight", "HEIGHT_GETTING_BUNGEE_DROPPED");
+		private static readonly int sInvisighoulGameMode = HostEnumValue("Lawn.GameMode", "GAMEMODE_CHALLENGE_INVISIGHOUL");
+
 		static ZombieSpellStarRenderer()
 		{
 			sVertX = new int[10]; sVertY = new int[10];
@@ -51,6 +64,50 @@ namespace MagicEdition.Gameplay
 				sVertX[k] = (int)Math.Round((float)Math.Cos(a) * len * StarOuterRadius);
 				sVertY[k] = (int)Math.Round((float)Math.Sin(a) * len * StarOuterRadius);
 			}
+		}
+
+		private static int ZombieEnumValue(string enumName, string memberName)
+		{
+			return sZombieType != null && sZombieType.Assembly.GetType("Lawn." + enumName) != null
+				? HostEnumValue("Lawn." + enumName, memberName) : int.MinValue;
+		}
+
+		private static int HostEnumValue(string typeName, string memberName)
+		{
+			try
+			{
+				Type enumType = typeof(ModZombieContext).Assembly.GetType(typeName);
+				if (enumType == null || !enumType.IsEnum) return int.MinValue;
+				return Convert.ToInt32(Enum.Parse(enumType, memberName));
+			}
+			catch { return int.MinValue; }
+		}
+
+		/// <summary>僵尸当前是否处于不渲染本体的状态：Invisighoul 隐身挑战、入土/钻地/从地面冒出的阶段，以及 Bungee 尚未落地不可见的阶段。</summary>
+		private static bool IsVisiblyHidden(object board, object rawZombie)
+		{
+			try
+			{
+				// 隐身挑战中原版 Draw 完全跳过僵尸本体/die/reanim，只允许 UI 预览；预览僵尸已被 IsNonGameplayZombie 排除，因此这里全部隐藏。
+				if (sInvisighoulGameMode != int.MinValue && ModSceneQuery.GameMode(board) == sInvisighoulGameMode) return true;
+				if (sZombiePhaseField != null)
+				{
+					int phase = Convert.ToInt32(sZombiePhaseField.GetValue(rawZombie));
+					if (phase == sPhaseRisingFromGrave || phase == sPhaseDancerRising
+						|| phase == sPhaseDiggerTunneling || phase == sPhaseDiggerTunnelingPauseWithoutAxe
+						|| phase == sPhaseDiggerRising || phase == sPhaseDiggerRiseWithoutAxe)
+					{
+						return true;
+					}
+				}
+				if (sZombieHeightField != null)
+				{
+					int height = Convert.ToInt32(sZombieHeightField.GetValue(rawZombie));
+					if (height == sHeightGettingBungeeDropped) return true;
+				}
+			}
+			catch { }
+			return false;
 		}
 
 		/// <summary>渲染器是否已完成初始化（配置项与世界绘制钩子已挂载）。</summary>
@@ -143,7 +200,7 @@ namespace MagicEdition.Gameplay
 			foreach (ModZombieView zv in zombies)
 			{
 				object rawZombie = zv.Zombie;
-				if (rawZombie == null || ModWaveApi.IsNonGameplayZombie(rawZombie)) continue;
+				if (rawZombie == null || ModWaveApi.IsNonGameplayZombie(rawZombie) || IsVisiblyHidden(board, rawZombie)) continue;
 				IReadOnlyList<SpellDefinition> bound = Array.Empty<SpellDefinition>();
 				if (byZombie.TryGetValue(rawZombie, out var group)) bound = group;
 				ZombieSpellRollModule.CollectHeldSpells(board, rawZombie, held, bound);
