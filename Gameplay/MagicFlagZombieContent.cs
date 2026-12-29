@@ -439,6 +439,8 @@ namespace MagicEdition.Gameplay
 			public int EntityId;
 			public int AcidExpireTick;
 			public int BloodExpireTick;
+			// 血酸雨合成法术专属标记：仅在有效期内绘制红雨并禁止该施法者血雾表现；与单独叠加的酸雨/血雾区分。
+			public int BloodAcidExpireTick;
 			public int JueFaExpireTick;
 		}
 
@@ -1302,7 +1304,7 @@ namespace MagicEdition.Gameplay
 			try { ModStatusRegistry.RemoveStatus(caster, DrumSpeedStatusId); } catch { }
 		}
 
-		private static AuraSource MarkAuraSource(object board, object caster, int now, int acidExpireTick, int bloodExpireTick, int jueFaExpireTick)
+		private static AuraSource MarkAuraSource(object board, object caster, int now, int acidExpireTick, int bloodExpireTick, int jueFaExpireTick, int bloodAcidExpireTick = 0)
 		{
 			if (board == null || caster == null) return null;
 			int id = SafeSaveId(caster);
@@ -1316,7 +1318,7 @@ namespace MagicEdition.Gameplay
 				}
 				if (found != null && found.EntityId != id)
 				{
-					found.EntityId = id; found.AcidExpireTick = 0; found.BloodExpireTick = 0; found.JueFaExpireTick = 0;
+					found.EntityId = id; found.AcidExpireTick = 0; found.BloodExpireTick = 0; found.BloodAcidExpireTick = 0; found.JueFaExpireTick = 0;
 				}
 				if (found == null)
 				{
@@ -1325,11 +1327,12 @@ namespace MagicEdition.Gameplay
 				}
 				if (acidExpireTick > found.AcidExpireTick) found.AcidExpireTick = acidExpireTick;
 				if (bloodExpireTick > found.BloodExpireTick) found.BloodExpireTick = bloodExpireTick;
+				if (bloodAcidExpireTick > found.BloodAcidExpireTick) found.BloodAcidExpireTick = bloodAcidExpireTick;
 				if (jueFaExpireTick > found.JueFaExpireTick) found.JueFaExpireTick = jueFaExpireTick;
 				for (int i = sAuraSources.Count - 1; i >= 0; i--)
 				{
 					AuraSource s = sAuraSources[i];
-					if (s == null || (s.AcidExpireTick <= now && s.BloodExpireTick <= now && s.JueFaExpireTick <= now) || IsDeadOrDying(s.Caster)) sAuraSources.RemoveAt(i);
+					if (s == null || (s.AcidExpireTick <= now && s.BloodExpireTick <= now && s.BloodAcidExpireTick <= now && s.JueFaExpireTick <= now) || IsDeadOrDying(s.Caster)) sAuraSources.RemoveAt(i);
 				}
 				return found;
 			}
@@ -1344,7 +1347,7 @@ namespace MagicEdition.Gameplay
 				{
 					AuraSource s = sAuraSources[i];
 					if (s == null) { sAuraSources.RemoveAt(i); continue; }
-					if (ReferenceEquals(s.Caster, caster)) { s.AcidExpireTick = 0; s.BloodExpireTick = 0; s.JueFaExpireTick = 0; sAuraSources.RemoveAt(i); }
+					if (ReferenceEquals(s.Caster, caster)) { s.AcidExpireTick = 0; s.BloodExpireTick = 0; s.BloodAcidExpireTick = 0; s.JueFaExpireTick = 0; sAuraSources.RemoveAt(i); }
 				}
 			}
 		}
@@ -1899,7 +1902,8 @@ namespace MagicEdition.Gameplay
 			st.BloodAcidCasts = st.BloodAcidCasts == int.MaxValue ? 0 : st.BloodAcidCasts + 1;
 			ApplyBloodMistSelfDecay(caster);
 			if (IsDeadOrDying(caster) || GetHealth(caster) <= 0) return;
-			MarkAuraSource(board, caster, now, now + BloodAcidSourceContributionTicks, now + BloodAcidSourceContributionTicks, 0);
+			int bloodAcidExpire = now + BloodAcidSourceContributionTicks;
+			MarkAuraSource(board, caster, now, bloodAcidExpire, bloodAcidExpire, 0, bloodAcidExpire);
 			RefreshAcidRainTargets(board, caster, false); // 血酸雨：酸雨仅作用于所有植物；僵尸不受酸化，只吃血雾治疗
 			RefreshBloodMistRow(board, caster, healTick); // 血雾部分：同行其他僵尸治疗（自身除外）
 		}
@@ -2211,7 +2215,7 @@ namespace MagicEdition.Gameplay
 				{
 					AuraSource s = sAuraSources[i];
 					if (s == null || !ReferenceEquals(s.Board, board)) continue;
-					if (s.AcidExpireTick <= now && s.BloodExpireTick <= now && s.JueFaExpireTick <= now) continue;
+					if (s.AcidExpireTick <= now && s.BloodExpireTick <= now && s.BloodAcidExpireTick <= now && s.JueFaExpireTick <= now) continue;
 					if (!IsLivingZombie(s.Caster)) continue;
 					list.Add(s);
 				}
@@ -2254,11 +2258,18 @@ namespace MagicEdition.Gameplay
 				List<AuraSource> auras = GetActiveAuraSnapshot(board, tick);
 				if (auras.Count > 0)
 				{
-					bool acid = false;
-					for (int i = 0; i < auras.Count; i++) if (auras[i].AcidExpireTick > tick) { acid = true; break; }
-					if (acid) DrawAcidRain(board, tick);
+					// 三种表现互斥归类：普通酸雨=绿色雨幕；血雾单独=体积雾带（无雨）；
+					// 血酸雨=仅红色雨幕（即使内部同时累积酸/血持续时间也不绘制雾气）。
+					bool greenAcidRain = false, redBloodAcidRain = false;
 					for (int i = 0; i < auras.Count; i++)
-						if (auras[i].BloodExpireTick > tick) DrawBloodMistRow(board, auras[i].Caster, tick);
+					{
+						AuraSource aura = auras[i];
+						if (aura.BloodAcidExpireTick > tick) { redBloodAcidRain = true; continue; }
+						if (aura.AcidExpireTick > tick) greenAcidRain = true;
+						if (aura.BloodExpireTick > tick) DrawBloodMistRow(board, aura.Caster, tick);
+					}
+					if (greenAcidRain) DrawVanillaStyleRain(board, tick, false);
+					if (redBloodAcidRain) DrawVanillaStyleRain(board, tick, true);
 				}
 				DrawSmiteBeams(board, tick);
 			}
@@ -2628,32 +2639,50 @@ namespace MagicEdition.Gameplay
 			ModDrawApi.DrawLine(cx + 5, py - 4, cx - 5, py + 4, 1, new SexyColor(255, 224, 150, 210));
 		}
 
-		/// <summary>酸雨：在整个草坪范围绘制斜向飘落的半透明绿色雨丝（纯表现，不参与伤害判定）。</summary>
-		private static void DrawAcidRain(object board, int tick)
+		/// <summary>
+		/// 仿原版雷暴天气的下雨表现（不包含闪电/雷声/原版雨滴粒子逻辑）：直接使用原版 IMAGE_RAIN 图集做两层错位斜向循环滚动。
+		/// 第一层保持 100×100 原速原密度(5×4 块)，第二层按原版放大 1.7 倍并用 161/33 两个互质周期形成更密的前景雨幕；仅改变色调。
+		/// 酸雨=荧光酸绿，血酸雨=血红；纯表现，不参与伤害判定。
+		/// </summary>
+		private static void DrawVanillaStyleRain(object board, int tick, bool blood)
 		{
-			int left, top, right, bottom;
+			if (board == null) return;
+			int boardX = 0;
 			try
 			{
-				if (!ModNativeWorldApi.GetFieldBounds(board, out left, out top, out right, out bottom)) return;
+				FieldInfo mx = board.GetType().GetField("mX", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+				if (mx != null) boardX = Convert.ToInt32(mx.GetValue(board), CultureInfo.InvariantCulture);
 			}
-			catch { return; }
-			int width = right - left;
-			int height = bottom - top;
-			if (width <= 4 || height <= 4) return;
-			for (int i = 0; i < 30; i++)
-			{
-				int speed = 5 + (i % 4);
-				int fall = (tick * speed + i * 47) % (height + 20);
-				int x = left + ((i * 173 + tick * (1 + (i % 3))) % width);
-				int y = top - 14 + fall;
-				int len = 8 + (i % 3) * 3;
-				byte alpha = (byte)(100 + (i % 4) * 22);
-				ModDrawApi.DrawLine(x, y, x - 3, y + len, 1, new SexyColor(162, 236, 118, alpha));
-				ModUIPaint.Circle(x - 3, y + len, 1, new SexyColor(208, 250, 156, (byte)Math.Min(255, alpha + 50)));
-			}
+			catch { boardX = 0; }
+			int alignment = boardX > 0 ? ((boardX + 100) / 100) * -100 : (boardX / 100) * -100;
+			int t = tick < 0 ? 0 : tick;
+			// 与原版 Challenge.DrawRain 完全相同的阶段：x 从 0 匀速滑到 -100，同时 y 从 -100 落到 0，利用同图重复形成无缝循环。
+			int backX = -((t % 100) * 100 / 100);
+			int backY = -100 + ((t % 20) * 100 / 20);
+			SexyColor tint = blood ? new SexyColor(255, 58, 78, 236) : new SexyColor(174, 255, 126, 228);
+			const string rainImage = "IMAGE_RAIN";
+			for (int i = 0; i < 5; i++)
+				for (int j = 0; j < 4; j++)
+				{
+					int x = alignment + backX + i * 100;
+					int y = backY + j * 100;
+					ModDrawApi.DrawAtlasImageStretched(rainImage, x, y, 100, 100, tint);
+				}
+			int frontX = -((t % 161) * 100 / 161);
+			int frontY = -100 + ((t % 33) * 100 / 33);
+			for (int k = 0; k < 5; k++)
+				for (int l = 0; l < 4; l++)
+				{
+					int x = (int)Math.Round((alignment + frontX + k * 100) * 1.7f);
+					int y = (int)Math.Round((frontY + l * 100) * 1.7f);
+					ModDrawApi.DrawAtlasImageStretched(rainImage, x, y, 170, 170, tint);
+				}
 		}
 
-		/// <summary>血雾：沿施法者所在行铺一层低透明红色雾团（纯表现）。</summary>
+		/// <summary>
+		/// 血雾：沿施法者所在行铺设真正的体积雾气——多层程序化 fBm 非圆形雾团（深红底雾/猩红主雾/浅玫瑰高光雾），
+		/// 各自以不同振幅、相位漂移、缓慢呼吸放大缩小并轻微旋转，边缘 alpha 自然衰减到 0，重叠成连续云带而非硬边圆圈。
+		/// </summary>
 		private static void DrawBloodMistRow(object board, object caster, int tick)
 		{
 			float x, y, w, h;
@@ -2664,26 +2693,50 @@ namespace MagicEdition.Gameplay
 				if (!ModNativeWorldApi.GetFieldBounds(board, out left, out top, out right, out bottom)) { left = (int)(x - w * 5f); right = (int)(x + w * 5f); }
 			}
 			catch { left = (int)(x - w * 5f); right = (int)(x + w * 5f); }
-			int cy = (int)Math.Round(y + h * 0.52f);
-			int startX = Math.Max(left, (int)Math.Round(x - w * 4.5f));
-			int endX = Math.Min(right, (int)Math.Round(x + w * 4.5f));
-			int radius = Math.Max(20, (int)(w * 0.52f));
-			for (int px = startX; px <= endX; px += Math.Max(24, radius))
+			float unit = Math.Max(76f, w);
+			float rowY = y + h * 0.56f;
+			float halfSpan = Math.Max(unit * 3.1f, (right - left) * 0.39f);
+			float startX = Math.Max(left - unit * 0.25f, x + w * 0.5f - halfSpan);
+			float endX = Math.Min(right + unit * 0.25f, x + w * 0.5f + halfSpan);
+			float span = endX - startX;
+			if (span < 16f) return;
+			// 三层在同一行带内错位叠加：后层宽而暗、主层饱和、前层小且偏亮，避免任何单团被看成几何圆。
+			for (int layer = 0; layer < 3; layer++)
 			{
-				int drift = (int)(Math.Sin(tick * 0.035f + px * 0.045f) * 6f);
-				int py = cy + drift + (int)(Math.Cos(tick * 0.028f + px * 0.06f) * 4f);
-				int pulse = (int)(Math.Sin(tick * 0.06f + px * 0.02f) * 5f);
-				ModUIPaint.Circle(px + drift, py, Math.Max(6, radius + pulse), new SexyColor(214, 44, 76, 20));
-				ModUIPaint.Circle(px - drift, py - 3, Math.Max(4, radius * 2 / 3), new SexyColor(255, 120, 130, 14));
-			}
-			// 血雾源附近再加数缕上升的血色细线
-			for (int i = 0; i < 5; i++)
-			{
-				int phase = (tick * 2 + i * 31) % 80;
-				int sx = (int)Math.Round(x + w * 0.5f + (i - 2) * w * 0.18f + Math.Sin(tick * 0.08f + i) * 4f);
-				int sy = cy + 6 - phase;
-				byte alpha = (byte)Math.Max(0, 120 - phase);
-				if (alpha > 10) ModDrawApi.DrawLine(sx, sy, sx + (int)(Math.Sin(tick * 0.1f + i) * 3f), sy + 6, 1, new SexyColor(255, 112, 132, alpha));
+				int count = layer == 0 ? 8 : (layer == 1 ? 10 : 8);
+				float widthBase = unit * (layer == 0 ? 2.9f : (layer == 1 ? 2.35f : 1.7f));
+				float alphaBase = layer == 0 ? 86f : (layer == 1 ? 70f : 42f);
+				int r = layer == 0 ? 156 : (layer == 1 ? 238 : 255);
+				int g = layer == 0 ? 18 : (layer == 1 ? 34 : 138);
+				int b = layer == 0 ? 48 : (layer == 1 ? 62 : 156);
+				for (int i = 0; i < count; i++)
+				{
+					float norm = (i + 0.5f) / count;
+					float phase = i * 2.17f + layer * 0.93f;
+					float driftAmp = layer == 0 ? 24f : (layer == 1 ? 34f : 46f);
+					float drift = (float)(Math.Sin(tick * 0.011f + phase) * driftAmp + Math.Sin(tick * 0.026f + phase * 1.71f) * driftAmp * 0.34f);
+					float cx = startX + norm * span + drift;
+					// 每团在行带上下有独立偏移并随相位起伏，前后层交错成不规则云雾轮廓，而非同轴椭圆。
+					float lobeY = unit * (layer == 0 ? 0.24f : (layer == 1 ? 0.34f : 0.46f));
+					float cy = rowY + (layer - 1) * h * (layer == 0 ? 0.05f : 0.10f)
+						+ (float)(Math.Sin(phase * 2.73f + layer * 1.17f) * lobeY)
+						+ (float)(Math.Sin(tick * 0.019f + phase * 1.37f) * lobeY * 0.36f
+						+ Math.Cos(tick * 0.034f + phase * 0.77f) * (layer == 2 ? 9f : 5f));
+					float breath = 0.86f + 0.14f * (float)Math.Sin(tick * 0.029f + phase * 0.83f);
+					float sizeVar = 0.68f + 0.52f * (float)(0.5 + 0.5 * Math.Sin(phase * 2.31f + layer * 1.2f));
+					float width = widthBase * breath * sizeVar;
+					float height = width * (layer == 0 ? 0.58f : (layer == 1 ? 0.50f : 0.43f));
+					float rotation = (float)(Math.Sin(tick * 0.012f + phase * 1.63f) * (layer == 2 ? 0.38f : 0.24f) + Math.Cos(phase * 1.91f) * 0.13f);
+					// 施法者附近更浓，向雾带两端平滑变淡；各团自身相位呼吸，整体不出现硬边界。
+					float edgeFade = 0.30f + 0.70f * (float)Math.Pow(Math.Sin(Math.PI * norm), 0.85);
+					float centerBias = 0.68f + 0.32f / (1f + Math.Abs(norm - 0.5f) * 3.1f);
+					// 沿雾带滚动的密度波：局部浓淡起伏，部分团块淡出留出空隙，避免形成规则均匀的红色椭圆。
+					float bankWave = 0.50f + 0.50f * (float)Math.Sin(norm * 9.7f + layer * 2.13f + tick * 0.007f + (float)Math.Sin(phase * 1.33f) * 0.9f);
+					float pulse = 0.66f + 0.34f * (float)Math.Sin(tick * 0.036f + phase * 0.91f);
+					int alpha = (int)Math.Round(alphaBase * edgeFade * centerBias * bankWave * pulse);
+					if (alpha <= 1) continue;
+					ModDrawApi.DrawSoftFog(cx, cy, width, height, rotation, new SexyColor(r, g, b, Math.Max(0, Math.Min(255, alpha))), (i + layer * 2) & 3);
+				}
 			}
 		}
 
