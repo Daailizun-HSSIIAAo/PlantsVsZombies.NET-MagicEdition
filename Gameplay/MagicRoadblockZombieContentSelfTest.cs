@@ -252,10 +252,30 @@ namespace MagicEdition.Gameplay
 				vel3 = Float(z5, "mVelX");
 				tint3 = Bool(z5, "mModHasTint");
 				alpha3 = Int(z5, "mModTintA");
+				// 相对原版基础速度直接 ×8：0.3 -> 2.4；精英不再额外套用普通路障的 ×2。
 				rb05 = applied && hp3 == 540 && Math.Abs(vel3 - 2.4f) < 0.001f && tint3 && alpha3 == 40;
 			}
 			finally { SpellBindings.ClearBoard(b5); ZombieSpellRollModule.ClearBoard(b5); }
-			MagicSelfTest.Check("RB05 elite3 archetype applied to base roadblock: bodyHealth 270->540, mVelX 0.3->2.4 (x8), alpha tint A=40 applied [hp=" + hp3 + " vel=" + vel3.ToString("0.###") + " tint=" + tint3 + " A=" + alpha3 + "]", rb05);
+			MagicSelfTest.Check("RB05 elite3 applied: bodyHealth 270->540, vanilla base0.3 -> x8 =2.4, alpha tint A=40 [hp=" + hp3 + " vel=" + vel3.ToString("0.###") + " tint=" + tint3 + " A=" + alpha3 + "]", rb05);
+
+			// ---- RB05b 步速重置保留：绑定精英3的僵尸再次 PickRandomSpeed 后仍为基础速度×8；普通僵尸不乘 ----
+			bool rb05b = false; string rb05bDiag = "";
+			object b5b = MagicSelfTest.NewBoard(0);
+			try
+			{
+				object z5b = MagicSelfTest.AddZombie(b5b, 540, 2, 500f, 200f, 9903);
+				Set(z5b, "mModZombieDefId", a3);
+				MethodInfo pick = z5b.GetType().GetMethod("PickRandomSpeed", BindingFlags.Public | BindingFlags.Instance, null, Type.EmptyTypes, null);
+				try { pick?.Invoke(z5b, null); } catch (TargetInvocationException) { }
+				float afterReset = Float(z5b, "mVelX");
+				object plain = MagicSelfTest.AddZombie(b5b, 270, 2, 500f, 200f, 9904);
+				try { pick?.Invoke(plain, null); } catch (TargetInvocationException) { }
+				float plainReset = Float(plain, "mVelX");
+				rb05b = pick != null && afterReset >= 1.83f && afterReset <= 2.97f && plainReset >= 0.229f && plainReset <= 0.371f;
+				rb05bDiag = "eliteReset=" + afterReset.ToString("0.###") + " plain=" + plainReset.ToString("0.###");
+			}
+			finally { SpellBindings.ClearBoard(b5b); ZombieSpellRollModule.ClearBoard(b5b); }
+			MagicSelfTest.Check("RB05b elite3 SpeedScale survives native PickRandomSpeed reset [" + rb05bDiag + "]", rb05b);
 
 			// ---- RB06 风行：3x3 圆碰撞箱 + 不含自己 + 多只取最高不叠乘 + 指数衰减 + 到期消失 + 风环状态 ----
 			bool rb06a = false, rb06b = false, rb06c = false;
@@ -350,8 +370,16 @@ namespace MagicEdition.Gameplay
 					&& Math.Abs(pA - (x - 30f - 80f)) < 0.01f && Math.Abs(pB - (x - 80f - 80f)) < 0.01f
 					&& Math.Abs(pOut - (x - 90f)) < 0.01f && Math.Abs(pBehind - (x + 20f)) < 0.01f && Math.Abs(pOther - (x - 40f)) < 0.01f
 					&& gust > 0;
+				// 首次吹出后目标已离开前方1格区：没有可吹僵尸时不应再释放、不计次数（绑定与剩余次数保留）。
+				TickTo(b7, ref t, 1000);
+				bool noTargetHold = CountBindingsFor(b7, caster, MagicRoadblockZombieContent.SpellHufeng) == 1
+					&& MagicRoadblockZombieContent.GetGustFxCount(b7) == gust;
+				// 重新把两只僵尸放回前方区域，验证后续仍可正常消耗剩余次数直到第3次后失效。
+				Set(frontA, "mPosX", x - 30f); Set(frontB, "mPosX", x - 80f);
 				TickTo(b7, ref t, 1500);
-				rb07b = CountBindingsFor(b7, caster, MagicRoadblockZombieContent.SpellHufeng) == 0;
+				Set(frontA, "mPosX", x - 30f); Set(frontB, "mPosX", x - 80f);
+				TickTo(b7, ref t, 2000);
+				rb07b = noTargetHold && CountBindingsFor(b7, caster, MagicRoadblockZombieContent.SpellHufeng) == 0;
 				rb07Diag = "attached=" + attached + " interval=" + (hfBinding != null && hfBinding.Options != null ? hfBinding.Options.IntervalTicks : -1)
 					+ " pA=" + pA.ToString("0.#") + " pB=" + pB.ToString("0.#") + " gust=" + gust + " remaining=" + CountBindingsFor(b7, caster, MagicRoadblockZombieContent.SpellHufeng);
 			}
@@ -423,15 +451,25 @@ namespace MagicEdition.Gameplay
 				ModStatusDefinition slowDef = ModStatusRegistry.GetStatusDefinition(MagicRoadblockZombieContent.ChuifeiSlowStatusId);
 				bool slowDefOk = slowDef != null && Math.Abs(slowDef.SpeedMultiplier - 0.25f) < 0.0001f;
 				bool invalidated = CountBindingsFor(b8, caster, MagicRoadblockZombieContent.SpellChuifei) == 0;
-				// 额外验证 1/4 速率通过状态帧累积生效（4 帧才推进 1 次 Update）
+				// 验证速度与逻辑更新拆分：吹飞只影响实际移动速度×1/4，不影响Update次数（行走与啃咬均4帧4次）。
 				object zSlow = MagicSelfTest.AddZombie(b8, 270, 0, 200f, 80f, 9921);
 				bool slowApplied = ModStatusRegistry.ApplyStatus(zSlow, MagicRoadblockZombieContent.ChuifeiSlowStatusId, 1000, 1, zSlow);
 				MethodInfo beforeZombieUpdate = typeof(ModStatusRegistry).GetMethod("BeforeZombieUpdate", BindingFlags.Static | BindingFlags.NonPublic);
+				MethodInfo moveMultiplier = typeof(ModStatusRegistry).GetMethod("GetZombieMovementSpeedMultiplier", BindingFlags.Static | BindingFlags.NonPublic);
 				int updates = 0;
 				if (slowApplied && beforeZombieUpdate != null)
 					for (int i = 0; i < 4; i++) updates += Convert.ToInt32(beforeZombieUpdate.Invoke(null, new object[] { zSlow }));
-				rb08 = bindingOk && dead3 && othersAlive && plantDiedEvents == 0 && slowOk && slowDefOk && invalidated && updates == 1;
-				rb08Diag = "attached=" + attach + " dead3=" + dead3 + " othersAlive=" + othersAlive + " plantDied=" + plantDiedEvents + " slow=" + slowOk + " invalidated=" + invalidated + " updates4=" + updates;
+				float slowMove = moveMultiplier != null ? Convert.ToSingle(moveMultiplier.Invoke(null, new object[] { zSlow })) : -1f;
+				// 吹飞迟缓只减慢行走：进入啃咬状态时不再按1/4跳过Update，啃咬动画与节拍保持原版速度（4帧推进4次）。
+				object zEatSlow = MagicSelfTest.AddZombie(b8, 270, 0, 260f, 80f, 9922);
+				bool eatSlowApplied = ModStatusRegistry.ApplyStatus(zEatSlow, MagicRoadblockZombieContent.ChuifeiSlowStatusId, 1000, 1, zEatSlow);
+				Set(zEatSlow, "mIsEating", true);
+				int eatingUpdates = 0;
+				if (eatSlowApplied && beforeZombieUpdate != null)
+					for (int i = 0; i < 4; i++) eatingUpdates += Convert.ToInt32(beforeZombieUpdate.Invoke(null, new object[] { zEatSlow }));
+				rb08 = bindingOk && dead3 && othersAlive && plantDiedEvents == 0 && slowOk && slowDefOk && invalidated && updates == 4 && eatingUpdates == 4
+					&& slowDef != null && slowDef.AffectsSpeed && !slowDef.AffectsLogicUpdates && Math.Abs(slowMove - 0.25f) < 0.0001f;
+				rb08Diag = "attached=" + attach + " dead3=" + dead3 + " othersAlive=" + othersAlive + " plantDied=" + plantDiedEvents + " slow=" + slowOk + " invalidated=" + invalidated + " updates4=" + updates + " eatingUpdates4=" + eatingUpdates + " move=" + slowMove;
 			}
 			finally { SpellBindings.ClearBoard(b8); ZombieSpellRollModule.ClearBoard(b8); }
 			MagicSelfTest.Check("RB08 chuifei: eating plant + same-col up/down cells blown away (3 plants) without plant_died event, unrelated plants untouched, caster slowed x0.25 status, binding consumed after 1 cast [" + rb08Diag + "]", rb08);
@@ -463,7 +501,7 @@ namespace MagicEdition.Gameplay
 				float after1 = Float(caster, "mPosX");
 				float shuttle1 = MagicRoadblockZombieContent.GetShuttleFactor(b9, caster);
 				float eff1 = MagicRoadblockZombieContent.EvaluateSpeedFactor(b9, caster);
-				bool expectedPast4 = Math.Abs(after1 - (cellL4 - 45f)) < 0.01f;
+				bool expectedPast4 = Math.Abs(after1 - (cellL4 - 80f * MagicRoadblockZombieContent.ChuansuoLandingMarginCells)) < 0.01f;
 				bool stillPlant4 = !Bool(p4, "mDead");
 				TickTo(b9, ref t, 100);
 				float afterCooldown = Float(caster, "mPosX");

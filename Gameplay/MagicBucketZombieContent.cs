@@ -36,10 +36,9 @@
 //      随机选一个“不是当前对象”的存活植物/僵尸（允许重复命中本轮已命中者），造成 100 统一伤害；
 //      无其他候选则提前终止。伤害源位置被快照，即使当前对象被这一跳打死，已释放的链仍从该格继续。
 //   6) 雷罚：每 1000t 在本行存活且未被魅惑的植物中随机选 1；仅当有目标才先对自身造成 200 统一伤害，
-//      随后令所选植物成为雷电导体（立即放电一次，之后每 300t 再放电，直到植物死亡/移除）。
-//      导体去重；已在导体集合中的植物再次被选中不重置周期、不叠加伤害。自身不成为导体。
-//   7) 雷电传导（合成）：每 1000t 选最多 3 株互不相同、存活且未被魅惑的植物：先在本行随机取 1（若有），
-//      再从全场其余植物随机补足；至少选到 1 株才自伤 200（一次），随后所选植物成为导体。
+//      随后所选植物仅立即释放一次闪电链（自身起始受100并继续5跳），不成为持续导体、不会每300t自动再放电。
+//   7) 雷电传导（合成）：每 1000t 选最多 2 株互不相同、存活且未被魅惑的植物：先在本行随机取 1（若有），
+//      再从全场其余植物随机补足到2株；至少选到1株才自伤200（一次），每个所选植物只立即释放一次链且不登记导体。
 //   8) 所有绑定都是 Zombie passive / NoneCost；持久化工厂与 BindSpell 参数一致。导体集合与飞行中的
 //      链/雷电视觉是棋盘运行态（不写入存档）；绑定倒计时、土壁 HP、精英1 土壁已触发标记随存档保存。
 // ============================================================================
@@ -69,6 +68,7 @@ namespace MagicEdition.Gameplay
 		public const string EarthWallLocalId = "earth_wall";
 		public const string DwarfWallnutArmorLocalId = "dwarf_wallnut";
 		public const string FxLocalDrawId = "bucket_combat_fx";
+		public const string EarthWallDrawId = "bucket_earth_wall";
 
 		// ---- 法术 Id（与既有内容一致：法术用拼音命名，原型用英文命名） ----
 		public const string SpellDaiShou = "magic_edition:dai_shou";
@@ -98,9 +98,10 @@ namespace MagicEdition.Gameplay
 		public const int VanillaPailHelmHealth = 1100;
 
 		public const int DwarfWallnutHealth = 3000;
-		public const string DwarfWallnutImageFull = "IMAGE_REANIM_WALLNUT_BODY";
-		public const string DwarfWallnutImageCracked1 = "IMAGE_REANIM_WALLNUT_CRACKED1";
-		public const string DwarfWallnutImageCracked2 = "IMAGE_REANIM_WALLNUT_CRACKED2";
+		// 预烘焙的镜像 50×54 三态 PNG（art/images/armor_wallnut_*.png），直接以原桶尺寸/朝向替换 anim_bucket，不再需要宿主矩阵校正。
+		public const string DwarfWallnutImageFull = "armor_wallnut_full";
+		public const string DwarfWallnutImageCracked1 = "armor_wallnut_cracked1";
+		public const string DwarfWallnutImageCracked2 = "armor_wallnut_cracked2";
 		/// <summary>Zombie.reanim 中承载铁桶/替换头饰图像的轨道；ModArmorVisual 把三态图覆盖到该轨道。</summary>
 		public const string DwarfWallnutVisualTrack = "anim_bucket";
 
@@ -118,7 +119,7 @@ namespace MagicEdition.Gameplay
 		public const int ThunderPunishmentIntervalTicks = 1000;
 		public const int ThunderConductionIntervalTicks = 1000;
 		public const int ThunderSelfDamage = 200;
-		public const int ThunderConductionTargetCount = 3;
+		public const int ThunderConductionTargetCount = 2;
 		public const int DamageLightningFxTicks = 16;
 		public const float Elite1DamageMultiplier = 0.75f;
 		public const float ShieldTransferMultiplier = 0.75f;
@@ -296,6 +297,7 @@ namespace MagicEdition.Gameplay
 		private static bool sFxSubscribed;
 		private static IDisposable sDamagePrefix;
 		private static string sFxRegisteredNs = string.Empty;
+		private static string sWallRegisteredNs = string.Empty;
 		private static int sElite1ArchetypeId;
 		private static int sElite2ArchetypeId;
 		private static int sFxErrors;
@@ -400,6 +402,9 @@ namespace MagicEdition.Gameplay
 			{
 				using (ModContext.Activate(new ModOwner(OwnerId, "magic_edition", typeof(MagicBucketZombieContent).Assembly)))
 				{
+					ModArtRegistry.RegisterArt(new ModArtDefinition { Id = DwarfWallnutImageFull, Name = "矮坚果护甲·完整", Path = "armor_wallnut_full.png" });
+					ModArtRegistry.RegisterArt(new ModArtDefinition { Id = DwarfWallnutImageCracked1, Name = "矮坚果护甲·裂纹1", Path = "armor_wallnut_cracked1.png" });
+					ModArtRegistry.RegisterArt(new ModArtDefinition { Id = DwarfWallnutImageCracked2, Name = "矮坚果护甲·裂纹2", Path = "armor_wallnut_cracked2.png" });
 					ModArmorRegistry.RegisterArmor(def);
 					ModArmorEvents.ArmorAbsorbed -= OnArmorAbsorbed;
 					ModArmorEvents.ArmorStateChanged -= OnArmorStateChanged;
@@ -420,7 +425,12 @@ namespace MagicEdition.Gameplay
 					Width = 80,
 					Height = 100,
 					LayerOrder = 0,
-					WorldZOrder = ModWorldRenderLayer.Top,
+					WorldZOrder = ModWorldRenderLayer.BeforePlants,
+					Faction = ModGridFaction.Zombie,
+					Destructible = true,
+					TargetableByPlants = true,
+					BlocksPlantProjectiles = true,
+					MaxHealth = EarthWallHealth,
 					Behaviour = EarthWallBehaviour.Instance
 				};
 				ModGridItemApi.RegisterGridItem(wall, OwnerId);
@@ -446,6 +456,8 @@ namespace MagicEdition.Gameplay
 			try
 			{
 				sFxRegisteredNs = ModWorldRenderOrderApi.Register(FxLocalDrawId, ModWorldRenderLayer.Top, DrawBucketWorldCallback, false);
+				// 土壁本体是场地障碍，应位于植物/僵尸/子弹等实体之前；闪电等战斗特效仍留在 Top。
+				sWallRegisteredNs = ModWorldRenderOrderApi.Register(EarthWallDrawId, ModWorldRenderLayer.BeforePlants, DrawEarthWallWorldCallback, false);
 			}
 			catch (Exception ex) { SpellLogger.Warn("[bucket] register world fx failed: " + ex.Message); }
 		}
@@ -458,7 +470,9 @@ namespace MagicEdition.Gameplay
 			try { ModArmorEvents.ArmorStateChanged -= OnArmorStateChanged; } catch { }
 			try { ModArmorEvents.ArmorBroken -= OnArmorBroken; } catch { }
 			try { ModWorldRenderOrderApi.Unregister(!string.IsNullOrEmpty(sFxRegisteredNs) ? sFxRegisteredNs : FxLocalDrawId); } catch { }
-			sFxRegisteredNs = string.Empty;
+		sFxRegisteredNs = string.Empty;
+		try { ModWorldRenderOrderApi.Unregister(!string.IsNullOrEmpty(sWallRegisteredNs) ? sWallRegisteredNs : EarthWallDrawId); } catch { }
+		sWallRegisteredNs = string.Empty;
 		}
 
 		private static void RegisterSpells()
@@ -499,7 +513,7 @@ namespace MagicEdition.Gameplay
 				Effect = new ActionEffect(ctx => CastLightningConduction(ctx))
 			});
 
-			// 雷罚：每 1000t 对本行随机一个正常植物施加导体；有目标先自伤 200。
+			// 雷罚：每 1000t 对本行随机一个正常植物立即雷击一次；有目标先自伤 200，不产生持续导体。
 			MagicSpellCatalog.Register(new SpellDefinition
 			{
 				OwnerId = OwnerId, Id = SpellThunderPunishment, Name = "雷罚",
@@ -646,6 +660,14 @@ namespace MagicEdition.Gameplay
 					if (!ModArmorApi.HasArmor(theCtx.Zombie, ModArmorSlot.Head)) ModArmorApi.EquipToSlot(theCtx.Zombie, ModArmorSlot.Head, DwarfWallnutArmorId);
 				}
 				catch (Exception ex) { SpellLogger.Warn("[bucket] equip dwarf wallnut on spawn failed: " + ex.Message); }
+			}
+
+			public override void OnUpdate(ModZombieContext theCtx)
+			{
+				if (theCtx == null || theCtx.Zombie == null || ModWaveApi.IsNonGameplayZombie(theCtx.Zombie)) return;
+				// 仅首次绑定前重试：成功后置位，之后每帧只做一次整数判断；三态裂纹切换由宿主的防具状态机直接推送。
+				if (theCtx.Timer == 1) return;
+				try { if (ModArmorApi.RefreshVisual(theCtx.Zombie, ModArmorSlot.Head)) theCtx.Timer = 1; } catch { }
 			}
 
 			public override bool OnTakeDamage(ModZombieContext theCtx, ref int theDamage, ref uint theDamageFlags)
@@ -888,6 +910,8 @@ namespace MagicEdition.Gameplay
 		{
 			cx = cy = 0f;
 			if (board == null || entity == null) return false;
+			// 范围判定统一取宿主动画包围盒正中心 API；植物/无动画测试替身再走通用包围盒回退。
+			try { if (ModVisualBoundsApi.TryGetZombieAnimationCenterDesign(entity, out cx, out cy)) return true; } catch { }
 			float sx = 0f, sy = 0f, sw = 0f, sh = 0f;
 			try { if (!ModVisualBoundsApi.TryGetEntityBounds(board, entity, out sx, out sy, out sw, out sh) || sw <= 0.5f || sh <= 0.5f) return false; }
 			catch { return false; }
@@ -923,6 +947,22 @@ namespace MagicEdition.Gameplay
 			if (col < 0) col = 0;
 			if (col >= cols) col = cols - 1;
 			pos.CenterX = cx; pos.CenterY = cy; pos.Row = row; pos.Col = col;
+			return true;
+		}
+
+		/// <summary>施法位置：优先当前动画脚底设计坐标（ModVisualBoundsApi）；无动画/无头测试替身回退视觉中心或对象坐标。</summary>
+		private static bool TryGetZombieCastFootDesign(object board, object zombie, out float x, out float y)
+		{
+			x = Get(sZombiePosX, zombie, 0f); y = Get(sZombiePosY, zombie, 0f);
+			try
+			{
+				float ax, ay;
+				if (board != null && ModVisualBoundsApi.TryGetZombieAnimationFootDesign(zombie, out ax, out ay)) { x = ax; y = ay; return true; }
+			}
+			catch { }
+			AnchorPos fallback;
+			if (!TryGetZombieAnchor(board, zombie, out fallback)) return false;
+			x = fallback.CenterX; y = fallback.CenterY;
 			return true;
 		}
 
@@ -1197,6 +1237,8 @@ namespace MagicEdition.Gameplay
 				// item.Timer 存档为当前耐久；宿主读档时先 OnSpawn 再回填保存的 Timer/坐标/尺寸，因此新建默认 1100 不会被恢复覆盖丢失。
 				if (theItem.Timer <= 0) theItem.Timer = EarthWallHealth;
 				if (theItem.Timer > EarthWallHealth) theItem.Timer = EarthWallHealth;
+				theItem.Faction = ModGridFaction.Zombie; theItem.Destructible = true; theItem.TargetableByPlants = true;
+				theItem.MaxHealth = EarthWallHealth; if (theItem.Health <= 0) theItem.Health = theItem.Timer;
 				try
 				{
 					int row = theItem.GridY;
@@ -1213,7 +1255,33 @@ namespace MagicEdition.Gameplay
 				if (theItem == null || theItem.IsDead) return;
 				if (theItem.Timer <= 0) { theItem.Remove(); return; }
 				if (theItem.Timer > EarthWallHealth) theItem.Timer = EarthWallHealth;
+				theItem.MaxHealth = EarthWallHealth;
+				// 读档恢复顺序为先 OnSpawn 再回填 Timer；只允许把高于当前 Timer 的旧 Health 拉回实际耐久，不覆盖通用伤害已同步的值。
+				if (theItem.Health > theItem.Timer) theItem.Health = theItem.Timer;
+				if (theItem.Health < 0) theItem.Health = 0;
 				if (theItem.Timer2 > 0) theItem.Timer2--;
+			}
+
+			/// <summary>
+			/// 复用同一定义与绘制/生命值系统生成植物方土壁：阻挡普通步行僵尸啃咬，阻挡僵尸方子弹，不拦截友方植物子弹，也不被植物索敌。
+			/// 每实例元数据随 v5 MOD 存档持久化。
+			/// </summary>
+			public static ModGridItem SpawnPlantWall(object board, int gridX, int gridY)
+			{
+				ModGridItem item = ModGridItemApi.Spawn(board, EarthWallId, gridX, gridY);
+				if (item == null) return null;
+				ModGridItemCombatApi.Configure(item, ModGridFaction.Plant, true, targetableByPlants: false, health: EarthWallHealth, maxHealth: EarthWallHealth,
+					targetableByZombies: false, blocksZombieMovement: true, blocksPlantProjectiles: false, blocksZombieProjectiles: true,
+					zombieInteractions: ModGridZombieInteraction.AllPlantWall);
+				item.Timer = EarthWallHealth; item.MaxHealth = EarthWallHealth; item.Health = EarthWallHealth;
+				return item;
+			}
+
+			public override void OnDamaged(ModGridItem theItem, int theDamage, object theSource)
+			{
+				if (theItem == null || theItem.IsDead) return;
+				theItem.Timer = Math.Max(0, Math.Min(EarthWallHealth, theItem.Health));
+				theItem.Timer2 = 12;
 			}
 
 			public override bool BlocksPlantingAt(ModGridItem theItem, int theGridX, int theGridY)
@@ -1233,6 +1301,12 @@ namespace MagicEdition.Gameplay
 			// 土壁为纯自定义形状绘制，由注册的 WorldRender 回调用 ModDrawApi/ModUIPolygon 统一绘制（含裂纹/受击闪白）。
 			// 此处保留 OnDraw 空实现：ModDrawContext 仅提供图集 DrawArt，不引入不匹配的原版贴图。
 			public override void OnDraw(ModGridItem theItem, ModDrawContext theDraw) { }
+		}
+
+		/// <summary>玩家/植物侧召唤土壁入口：同名 earth_wall 定义，植物方阻挡普通僵尸与敌方子弹，可被僵尸啃咬破坏。</summary>
+		public static ModGridItem SummonPlantEarthWall(object board, int gridX, int gridY)
+		{
+			return EarthWallBehaviour.SpawnPlantWall(board, gridX, gridY);
 		}
 
 		private static bool IsOurWall(ModGridItem item)
@@ -1400,6 +1474,7 @@ namespace MagicEdition.Gameplay
 				if (px + pw <= left || px >= right) return false; // 按真实格宽/格位坐标判定水平进入该格（投手弹亦按落点轨迹位置）
 				int damage = GetProjectileBaseDamage(projectile, type);
 				item.Timer = Math.Max(0, item.Timer - damage);
+				item.Health = item.Timer; item.MaxHealth = EarthWallHealth; // 与统一战斗元数据生命值保持同步
 				item.Timer2 = 12; // 受击闪白帧
 				// 当前宿主 TryBlockProjectile 只透传返回值、不负责致死投射物；这里主动消耗。先扣耐久再 Die，保证即使移除土壁也一定吃掉这枚弹。
 				ConsumeProjectile(projectile);
@@ -1428,14 +1503,15 @@ namespace MagicEdition.Gameplay
 			object caster = RawZombieOf(ctx);
 			if (!IsZombieAlive(caster)) return;
 			int row = Get(sZombieRow, caster, -1);
-			// 先锁定目标再自伤：即使 200 点自伤击杀了自己，这一道雷罚已经落下，仍会令所选植物进入导体状态。
+			// 先锁定目标再自伤：即使 200 点自伤击杀了自己，这一道雷罚已经落下，仍会令所选植物释放一次闪电链。
 			List<object> rowPlants = GetThunderTargetCandidates(board, row);
 			if (rowPlants.Count == 0) return; // 本行无存活正常植物：本轮不扣自身 200、不产生导体。
 			object target = rowPlants[Random.Shared.Next(rowPlants.Count)];
 			int now = 0;
 			try { now = SpellSystem.GetCurrentTick(board); } catch { }
 			StrikeSelfForThunder(board, caster, now, true);
-			AddConductor(board, target, now);
+			// 雷罚只释放一次：目标不成为持续导体，不会在300t后或其他周期继续自动放电。
+			BeginChain(board, target, true, now);
 		}
 
 		private static void CastThunderConduction(SpellContext ctx)
@@ -1451,7 +1527,8 @@ namespace MagicEdition.Gameplay
 			try { now = SpellSystem.GetCurrentTick(board); } catch { }
 			// 每次施法只自伤一次（200 统一伤害；精英2 的 +25% 在其 OnTakeDamage 生效为 250）。
 			StrikeSelfForThunder(board, caster, now, false);
-			for (int i = 0; i < targets.Count; i++) AddConductor(board, targets[i], now);
+			// 合成雷电传导的每个选中植物同样只立即释放一次闪电链，不登记为持续导体。
+			for (int i = 0; i < targets.Count; i++) BeginChain(board, targets[i], true, now);
 		}
 
 		private static void StrikeSelfForThunder(object board, object caster, int now, bool punishment)
@@ -1459,8 +1536,13 @@ namespace MagicEdition.Gameplay
 			if (!IsZombieAlive(caster)) return;
 			// 从天而降的雷击视觉：起点在自身头顶上方约 2.6 格，终点为自身中心。
 			BucketRuntime rt = GetRuntime(board, true);
-			AnchorPos pos;
-			if (rt != null && TryGetZombieAnchor(board, caster, out pos)) AddSkyBolt(board, rt, pos, now);
+			AnchorPos pos = default(AnchorPos);
+			float footX, footY;
+			if (rt != null && TryGetZombieCastFootDesign(board, caster, out footX, out footY))
+			{
+				pos.CenterX = footX; pos.CenterY = footY; pos.Row = Get(sZombieRow, caster, -1);
+				AddSkyBolt(board, rt, pos, now);
+			}
 			try { ModZombieDamageApi.Damage(caster, ThunderSelfDamage, ModZombieDamageKind.Special, caster, 0u); }
 			catch (Exception ex) { SpellLogger.Warn("[bucket] thunder self damage failed: " + ex.Message); }
 		}
@@ -1486,7 +1568,7 @@ namespace MagicEdition.Gameplay
 			return result;
 		}
 
-		/// <summary>雷电传导选目标（纯逻辑，可自检）：本行必选1株（若本行有），再从全场其余随机补足到最多3株互不相同；不足则有多少选多少。</summary>
+		/// <summary>雷电传导选目标：本行必选1株（若本行有），再从全场其余随机补足到最多2株互不相同；不足则有多少选多少。</summary>
 		internal static List<object> PickThunderConductionTargets(object board, int casterRow, Random rng = null)
 		{
 			if (rng == null) rng = Random.Shared;
@@ -1786,7 +1868,6 @@ namespace MagicEdition.Gameplay
 			{
 				object board = dc != null && dc.Board != null ? dc.Board : ModSceneQuery.CurrentBoard();
 				if (board == null) return;
-				DrawEarthWalls(board);
 				BucketRuntime rt = PeekRuntime(board);
 				if (rt == null) return;
 				int tick = SpellSystem.GetCurrentTick(board);
@@ -1796,6 +1877,19 @@ namespace MagicEdition.Gameplay
 			catch (Exception ex)
 			{
 				if (sFxErrors++ < 3) SpellLogger.Warn("[bucket] world fx draw exception: " + ex.Message);
+			}
+		}
+
+		private static void DrawEarthWallWorldCallback(ModDrawContext dc)
+		{
+			try
+			{
+				object board = dc != null && dc.Board != null ? dc.Board : ModSceneQuery.CurrentBoard();
+				if (board != null) DrawEarthWalls(board);
+			}
+			catch (Exception ex)
+			{
+				if (sFxErrors++ < 3) SpellLogger.Warn("[bucket] earth wall world draw exception: " + ex.Message);
 			}
 		}
 

@@ -598,7 +598,7 @@ namespace MagicEdition.Gameplay
 			finally { ReleaseBoard(b14); }
 			MagicSelfTest.Check("BK14 chain periodic: elite2 bound shandian_chuandao no nearby targets; t600 self -125 ->145, pending1 then closed at t620 (no candidate stop early); no release until t900 ->20, t1200 ->dead; intervals exactly300t after initial600t", c14);
 
-			// ---- BK15 雷罚：每1000t本行随机正常植物；有目标自伤200(精英2→250)；导体立即放电并每300t、直到死亡；重复选中不重置/不叠加；无目标不自伤 ----
+			// ---- BK15 雷罚：每1000t一次；有目标先自伤250；目标只立即释放单次链，不成为持续导体、无300t周期伤害 ----
 			object b15 = MagicSelfTest.NewBoard(0);
 			bool p15 = false; string p15diag = string.Empty;
 			try
@@ -612,42 +612,39 @@ namespace MagicEdition.Gameplay
 				TickTo(b15, ref cur, 999);
 				bool s999 = Int(z, "mBodyHealth") == 10000 && Int(plant, "mPlantHealth") == 1000 && MagicBucketZombieContent.GetConductorCount(b15) == 0;
 				TickTo(b15, ref cur, 1000);
-				bool s1000 = Int(z, "mBodyHealth") == 9750 && Int(plant, "mPlantHealth") == 900 && MagicBucketZombieContent.GetConductorCount(b15) == 1
-					&& MagicBucketZombieContent.IsConductor(b15, plant) && !MagicBucketZombieContent.IsConductor(b15, z) && MagicBucketZombieContent.GetPendingChainCount(b15) == 1;
+				bool s1000 = Int(z, "mBodyHealth") == 9750 && Int(plant, "mPlantHealth") == 900 && MagicBucketZombieContent.GetConductorCount(b15) == 0
+					&& !MagicBucketZombieContent.IsConductor(b15, plant) && MagicBucketZombieContent.GetPendingChainCount(b15) == 1;
 				TickTo(b15, ref cur, 1020);
-				bool s1020 = Int(plant, "mPlantHealth") == 900 && MagicBucketZombieContent.GetPendingChainCount(b15) == 1; // 植物周围仅自己（僵尸远），首跳尚无对象
-				TickTo(b15, ref cur, 1020); // 已在1020，链在1020应已被 TickRuntime 清理；若仍在说明首跳未终止
-				// 注：单一候选时植物自身被排除，必须先清除该 pending。上面 TickTo 到1020的那次已调用 TickRuntime(1020)，应为0。
-				s1020 = Int(plant, "mPlantHealth") == 900 && MagicBucketZombieContent.GetPendingChainCount(b15) == 0;
+				bool s1020 = Int(plant, "mPlantHealth") == 900 && MagicBucketZombieContent.GetPendingChainCount(b15) == 0;
+				// 到下一次施法前，经过300/600/900t都不应再自动放电。
 				TickTo(b15, ref cur, 1299);
-				bool s1299 = Int(plant, "mPlantHealth") == 900 && Int(z, "mBodyHealth") == 9750;
-				TickTo(b15, ref cur, 1300);
-				bool s1300 = Int(plant, "mPlantHealth") == 800 && Int(z, "mBodyHealth") == 9750; // 导体每300t自伤100，不伤及远处施法者
-				TickTo(b15, ref cur, 1600);
-				bool s1600 = Int(plant, "mPlantHealth") == 700;
-				TickTo(b15, ref cur, 1900);
-				bool s1900 = Int(plant, "mPlantHealth") == 600;
-				TickTo(b15, ref cur, 2000); // 第二次施法：已有导体，仅自伤250；不立即额外放电、不重置其周期
-				bool s2000 = Int(z, "mBodyHealth") == 9500 && Int(plant, "mPlantHealth") == 600 && MagicBucketZombieContent.GetConductorCount(b15) == 1 && MagicBucketZombieContent.GetPendingChainCount(b15) == 0;
-				TickTo(b15, ref cur, 2200);
-				bool s2200 = Int(plant, "mPlantHealth") == 500;
-				TickTo(b15, ref cur, 3400);
-				bool s3400 = Int(plant, "mPlantHealth") == 100 && MagicBucketZombieContent.GetConductorCount(b15) == 1;
-				TickTo(b15, ref cur, 3700);
-				bool s3700 = Int(plant, "mPlantHealth") <= 0 && MagicBucketZombieContent.GetConductorCount(b15) == 0; // 死亡后导体移除
-				// t3000 时植物仍存活(HP200)被重复选中：自伤一次到9250、不额外放电；t4000 全场本行无存活植物 → 不再自伤。
-				TickTo(b15, ref cur, 3999);
-				bool s3999 = Int(z, "mBodyHealth") == 9250;
-				TickTo(b15, ref cur, 4000);
-				bool s4000 = Int(z, "mBodyHealth") == 9250 && MagicBucketZombieContent.GetConductorCount(b15) == 0;
-				p15 = attached && s999 && s1000 && s1020 && s1299 && s1300 && s1600 && s1900 && s2000 && s2200 && s3400 && s3700 && s3999 && s4000;
-				p15diag = attached + "/" + s999 + "/" + s1000 + "/" + s1020 + "/" + s1299 + "/" + s1300 + "/" + s1600 + "/" + s1900 + "/" + s2000 + "/" + s2200 + "/" + s3400 + "/" + s3700 + "/" + s3999 + "/" + s4000;
+				bool s1299 = Int(plant, "mPlantHealth") == 900 && Int(z, "mBodyHealth") == 9750 && MagicBucketZombieContent.GetConductorCount(b15) == 0;
+				TickTo(b15, ref cur, 1999);
+				bool s1999 = Int(plant, "mPlantHealth") == 900 && Int(z, "mBodyHealth") == 9750;
+				// 第二次雷罚只再立即释放一次：self -250，目标 -100。
+				TickTo(b15, ref cur, 2000);
+				bool s2000 = Int(z, "mBodyHealth") == 9500 && Int(plant, "mPlantHealth") == 800 && MagicBucketZombieContent.GetConductorCount(b15) == 0 && MagicBucketZombieContent.GetPendingChainCount(b15) == 1;
+				TickTo(b15, ref cur, 2299);
+				bool s2299 = Int(z, "mBodyHealth") == 9500 && Int(plant, "mPlantHealth") == 800 && MagicBucketZombieContent.GetConductorCount(b15) == 0 && MagicBucketZombieContent.GetPendingChainCount(b15) == 0;
+				// 3..10次施法仍各只触发一轮：3000/4000/.../10000，目标100HP在最后一次死亡。
+				bool loopOk = true;
+				for (int cast = 3; cast <= 10; cast++)
+				{
+					TickTo(b15, ref cur, cast * 1000);
+					if (MagicBucketZombieContent.GetConductorCount(b15) != 0 || MagicBucketZombieContent.GetPendingChainCount(b15) != 1) loopOk = false;
+				}
+				TickTo(b15, ref cur, 10020);
+				bool sEnd = Int(z, "mBodyHealth") == 7500 && Int(plant, "mPlantHealth") <= 0 && MagicBucketZombieContent.GetConductorCount(b15) == 0 && MagicBucketZombieContent.GetPendingChainCount(b15) == 0;
+				TickTo(b15, ref cur, 11000);
+				bool s11000 = Int(z, "mBodyHealth") == 7500 && MagicBucketZombieContent.GetConductorCount(b15) == 0;
+				p15 = attached && s999 && s1000 && s1020 && s1299 && s1999 && s2000 && s2299 && loopOk && sEnd && s11000;
+				p15diag = attached + "/" + s999 + "/" + s1000 + "/" + s1020 + "/" + s1299 + "/" + s1999 + "/" + s2000 + "/" + s2299 + "/" + loopOk + "/" + sEnd + "/" + s11000;
 			}
 			finally { ReleaseBoard(b15); }
-			MagicSelfTest.Check("BK15 thunder punishment: elite2 (10000HP) + single row2 plant1000 far away; t<1000 nothing; t1000 self200 amplified250 ->9750, only row2 plant conductor, immediate discharge plant-100=900 (not self), chain closes no other target; plant alone discharges every300t: 1300->800,1600->700,1900->600; t2000 re-pick existing conductor: self ->9500, plant stays600, count1, no immediate/reset; 2200->500;3400->100 alive conductor1;3700->dead removed; t3000 repeat cast self->9250 only once; t4000 no row2 plant -> no self-damage stays9250", p15);
+			MagicSelfTest.Check("BK15 thunder punishment one-shot: every 1000t self200 amplified250; selected row plant initial chain100 only once; never persistent conductor; no +300/+600/+900 periodic damage; repeat casts each immediate once; no plant => no self damage", p15);
 			if (!p15) Console.WriteLine("[selftest] BK15 intermediate: " + p15diag);
 
-			// ---- BK16 雷电传导（合成）：每1000t先本行必选1再全场补足到3株互异正常植物；每次施法仅自伤一次；无植物不自伤 ----
+			// ---- BK16 雷电传导：最多2株（本行必选1+其他随机1）；每株只立即单次放电，不登记导体 ----
 			object b16 = MagicSelfTest.NewBoard(0);
 			bool f16 = false; string f16diag = string.Empty;
 			try
@@ -655,7 +652,7 @@ namespace MagicEdition.Gameplay
 				float zx = ModNativeWorldApi.GridToDesignX(b16, 8, 2);
 				object z = MagicSelfTest.AddZombie(b16, 10000, 2, zx, 200f, 11401);
 				ModContentRegistry.ApplyZombieArchetype(z, a2);
-				object pa = AddPlant(b16, 10000, 2, 0, 11402); // 本行唯一：必选
+				object pa = AddPlant(b16, 10000, 2, 0, 11402); // 本行唯一，必选
 				object pb = AddPlant(b16, 10000, 0, 0, 11403);
 				object pc = AddPlant(b16, 10000, 1, 0, 11404);
 				object pd = AddPlant(b16, 10000, 3, 4, 11405);
@@ -663,60 +660,54 @@ namespace MagicEdition.Gameplay
 				bool attached = Bind(b16, z, MagicBucketZombieContent.SpellThunderConduction);
 				int cur = 0;
 				TickTo(b16, ref cur, 999);
-				bool s999 = Int(z, "mBodyHealth") == 10000 && MagicBucketZombieContent.GetConductorCount(b16) == 0;
+				bool s999 = Int(z, "mBodyHealth") == 10000 && MagicBucketZombieContent.GetPendingChainCount(b16) == 0 && MagicBucketZombieContent.GetConductorCount(b16) == 0;
 				TickTo(b16, ref cur, 1000);
-				int c1000 = MagicBucketZombieContent.GetConductorCount(b16);
-				bool s1000 = Int(z, "mBodyHealth") == 9750 && c1000 == 3 && MagicBucketZombieContent.IsConductor(b16, pa)
-					&& MagicBucketZombieContent.GetPendingChainCount(b16) == 3;
-				TickTo(b16, ref cur, 1025); // 三株导体的首条链各自在20t后终止（周围无存活对象或仅植物互不致死）
-				int c1025 = MagicBucketZombieContent.GetConductorCount(b16);
-				bool s1025 = c1025 == 3 && Int(z, "mBodyHealth") == 9750;
-				// 随机抽样统计：1000 次补选，本行必选 pa，另外两株互不相同且均来自其余四株，总数恰3。
+				int loss = (10000 - Int(pa, "mPlantHealth")) + (10000 - Int(pb, "mPlantHealth")) + (10000 - Int(pc, "mPlantHealth")) + (10000 - Int(pd, "mPlantHealth")) + (10000 - Int(pe, "mPlantHealth"));
+				bool s1000 = MagicBucketZombieContent.ThunderConductionTargetCount == 2 && Int(z, "mBodyHealth") == 9750 && loss == 200 && Int(pa, "mPlantHealth") == 9900
+					&& MagicBucketZombieContent.GetPendingChainCount(b16) == 2 && MagicBucketZombieContent.GetConductorCount(b16) == 0;
+				TickTo(b16, ref cur, 1100); // 两条链最多5跳*20t全部结束
+				bool s1100 = Int(z, "mBodyHealth") == 9750 && MagicBucketZombieContent.GetPendingChainCount(b16) == 0 && MagicBucketZombieContent.GetConductorCount(b16) == 0
+					&& !MagicBucketZombieContent.IsConductor(b16, pa) && !MagicBucketZombieContent.IsConductor(b16, pe);
 				bool sampleOk = true;
 				for (int k = 0; k < 300 && sampleOk; k++)
 				{
 					List<object> picks = MagicBucketZombieContent.PickThunderConductionTargets(b16, 2, new Random(k + 77));
-					if (picks.Count != 3 || !ReferenceEquals(picks[0], pa)) { sampleOk = false; break; }
-					if (ReferenceEquals(picks[1], picks[2]) || ReferenceEquals(picks[1], pa) || ReferenceEquals(picks[2], pa)) { sampleOk = false; break; }
+					if (picks.Count != 2 || !ReferenceEquals(picks[0], pa)) { sampleOk = false; break; }
+					object q = picks[1];
+					if (ReferenceEquals(q, pa) || (!ReferenceEquals(q, pb) && !ReferenceEquals(q, pc) && !ReferenceEquals(q, pd) && !ReferenceEquals(q, pe))) sampleOk = false;
 				}
-				// 只有本行植物时：选1株（不足3按实际数量）；只补全场其余；没有本行植物时最多从全场补3株。
-				List<object> onlyRow = MagicBucketZombieContent.PickThunderConductionTargets(b16, 2, new Random(5));
-				// 上一步已同时有5株，不能验证 onlyRow；另建两只小棋盘验证数量不足。
 				object b16b = MagicSelfTest.NewBoard(0);
 				bool shortage = false;
 				try
 				{
 					object p1 = AddPlant(b16b, 100, 1, 0, 11411);
 					object p2 = AddPlant(b16b, 100, 3, 2, 11412);
-					List<object> noOwnRow = MagicBucketZombieContent.PickThunderConductionTargets(b16b, 2, new Random(9));
-					List<object> oneOwnRow = MagicBucketZombieContent.PickThunderConductionTargets(b16b, 1, new Random(9));
-					shortage = noOwnRow.Count == 2 && oneOwnRow.Count == 2 && ReferenceEquals(oneOwnRow[0], p1)
-						&& ((ReferenceEquals(oneOwnRow[1], p2)) || noOwnRow.Contains(p2)) && !oneOwnRow.Contains(p1) == false
-						&& !(ReferenceEquals(oneOwnRow[0], oneOwnRow[1]));
+					List<object> noOwn = MagicBucketZombieContent.PickThunderConductionTargets(b16b, 2, new Random(9));
+					List<object> own = MagicBucketZombieContent.PickThunderConductionTargets(b16b, 1, new Random(9));
+					shortage = noOwn.Count == 2 && own.Count == 2 && ReferenceEquals(own[0], p1) && !ReferenceEquals(own[0], own[1]) && own.Contains(p2) && noOwn.Contains(p1) && noOwn.Contains(p2);
 				}
 				finally { ReleaseBoard(b16b); }
-				// 第二次施法每个施法仍只扣一次250：9750 -> 9500；若已有导体被再次抽中只去重，不额外扣血。
+				TickTo(b16, ref cur, 1999);
+				bool s1999 = Int(z, "mBodyHealth") == 9750 && MagicBucketZombieContent.GetPendingChainCount(b16) == 0 && MagicBucketZombieContent.GetConductorCount(b16) == 0;
 				TickTo(b16, ref cur, 2000);
-				int c2000 = MagicBucketZombieContent.GetConductorCount(b16);
-				bool s2000 = Int(z, "mBodyHealth") == 9500 && c2000 >= 3 && c2000 <= 5;
-				f16 = attached && s999 && s1000 && s1025 && sampleOk && shortage && s2000;
-				f16diag = attached + "/" + s999 + "/" + s1000 + "[c=" + c1000 + "]/" + s1025 + "[c=" + c1025 + "]/" + sampleOk + "/" + shortage + "/" + s2000 + "[c=" + c2000 + "]";
-
-				// 无任何植物：不扣自身、无导体
+				bool s2000 = Int(z, "mBodyHealth") == 9500 && MagicBucketZombieContent.GetPendingChainCount(b16) == 2 && MagicBucketZombieContent.GetConductorCount(b16) == 0;
+				TickTo(b16, ref cur, 2100);
+				bool s2100 = Int(z, "mBodyHealth") == 9500 && MagicBucketZombieContent.GetPendingChainCount(b16) == 0 && MagicBucketZombieContent.GetConductorCount(b16) == 0;
+				f16 = attached && s999 && s1000 && s1100 && sampleOk && shortage && s1999 && s2000 && s2100;
+				f16diag = attached + "/" + s999 + "/" + s1000 + "[loss=" + loss + "]/" + s1100 + "/" + sampleOk + "/" + shortage + "/" + s1999 + "/" + s2000 + "/" + s2100;
 				object b16c = MagicSelfTest.NewBoard(0);
 				try
 				{
 					object zc = MagicSelfTest.AddZombie(b16c, 10000, 2, zx, 200f, 11421);
 					ModContentRegistry.ApplyZombieArchetype(zc, a2);
 					bool attc = Bind(b16c, zc, MagicBucketZombieContent.SpellThunderConduction);
-					int cc = 0;
-					TickTo(b16c, ref cc, 1000);
-					f16 = f16 && attc && Int(zc, "mBodyHealth") == 10000 && MagicBucketZombieContent.GetConductorCount(b16c) == 0;
+					int cc = 0; TickTo(b16c, ref cc, 1000);
+					f16 = f16 && attc && Int(zc, "mBodyHealth") == 10000 && MagicBucketZombieContent.GetPendingChainCount(b16c) == 0 && MagicBucketZombieContent.GetConductorCount(b16c) == 0;
 				}
 				finally { ReleaseBoard(b16c); }
 			}
 			finally { ReleaseBoard(b16); }
-			MagicSelfTest.Check("BK16 fused thunder conduction: elite2 direct-bound leidian_chuandao; t999 untouched; t1000 three distinct surviving non-charmed conductors include own-row plant A, self only 200->250 (10000->9750), 3 chains pending; by1025 all survive, caster still9750; 300 sampled picks always [A, distinct, distinct] from remaining; shortage boards yield available count (2), own-row forced; t2000 second cast self only another250 ->9500, conductors 3..5; no-plant board t1000 no self damage (10000), 0 conductors", f16);
+			MagicSelfTest.Check("BK16 fused thunder conduction two targets one-shot: t1000 self250 only; exactly two distinct picks own-row A + one other; each one immediate chain100, no persistent conductors, no periodic damage; t2000 self250 again and one more immediate round; no plant => no self damage", f16);
 			if (!f16) Console.WriteLine("[selftest] BK16 intermediate: " + f16diag);
 		}
 	}

@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>MagicTrainerBridge</AssemblyName>
+    <RootNamespace>MagicTrainerBridge</RootNamespace>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <LangVersion>latest</LangVersion>
+    <Nullable>disable</Nullable>
+    <EnableDefaultCompileItems>true</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="LAWN">
+      <HintPath>..\..\refs\LAWN.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="MagicLib">
+      <HintPath>..\..\MagicLib\bin\Release\MagicLib.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+</Project>

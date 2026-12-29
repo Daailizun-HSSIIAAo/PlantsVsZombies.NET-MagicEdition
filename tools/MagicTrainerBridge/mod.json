@@ -1,0 +1,10 @@
+{
+  "id": "magic_trainer_bridge",
+  "name": "魔法版外置调试桥接（仅调试）",
+  "version": "1.0.0",
+  "assembly": "MagicTrainerBridge.dll",
+  "order": 41,
+  "author": "MagicEdition Local Debug",
+  "description": "仅供外置 MagicTrainer.exe 连接的本机命名管道调试桥。无游戏内界面、无热键、不注册任何游戏内容；卸载后停止管道服务。",
+  "dependencies": ["magic_edition"]
+}

@@ -278,6 +278,9 @@ namespace MagicEdition.Spells
 							string stack = Str(o, "stackMode", "Refresh"); ModStatusStackMode sm; if (Enum.TryParse<ModStatusStackMode>(stack, true, out sm)) def.StackMode = sm;
 							string polarity = Str(o, "polarity", "Neutral"); ModStatusPolarity mp; if (Enum.TryParse<ModStatusPolarity>(polarity, true, out mp)) def.Polarity = mp;
 							def.SpeedMultiplier = Float(o, "speedMultiplier", 1f); def.DamagePerTick = Int(o, "damagePerTick", 0); def.TickIntervalTicks = Int(o, "tickIntervalTicks", 0);
+							if (o["logicUpdateMultiplier"] != null) def.LogicUpdateMultiplier = Float(o, "logicUpdateMultiplier", 1f);
+							// MagicEdition 内容侧状态一律只调整实际速度（僵尸行走/植物作用速率），不改变逻辑更新次数。
+							def.AffectsSpeed = true; def.AffectsLogicUpdates = false;
 							def.ApplyChill = Bool(o, "applyChill", false); def.HealPerTick = Int(o, "healPerTick", 0); def.DamageReduction = Float(o, "damageReduction", 0f);
 							def.PersistAcrossSave = Bool(o, "persistAcrossSave", true);
 							JArray tint = o["tint"] as JArray; if (tint != null && tint.Count >= 3) { def.TintR = (int)tint[0]; def.TintG = (int)tint[1]; def.TintB = (int)tint[2]; }
@@ -288,6 +291,8 @@ namespace MagicEdition.Spells
 							if (!string.IsNullOrWhiteSpace(dmgF)) def.DamagePerTickResolver = MakeStatusFormula(dmgF);
 							if (!string.IsNullOrWhiteSpace(healF)) def.HealPerTickResolver = MakeStatusFormula(healF);
 							if (!string.IsNullOrWhiteSpace(speedF)) def.SpeedMultiplierResolver = MakeStatusFormula(speedF);
+							string logicSpeedF = Str(o, "logicUpdateMultiplierFormula", string.Empty);
+							if (!string.IsNullOrWhiteSpace(logicSpeedF)) def.LogicUpdateMultiplierResolver = MakeStatusFormula(logicSpeedF);
 							JToken applyTok = o["onApply"] ?? o["on_apply"]; JToken expireTok = o["onExpire"] ?? o["on_expire"]; JToken removeTok = o["onRemove"] ?? o["on_remove"];
 							if (applyTok != null) def.OnApplyHook = MakeStatusHook(def, applyTok);
 							if (expireTok != null) def.OnExpireHook = MakeStatusHook(def, expireTok);

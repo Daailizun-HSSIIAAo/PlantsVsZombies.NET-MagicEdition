@@ -292,7 +292,7 @@ namespace MagicEdition.Gameplay
 				}
 				if (sImpSwimAvailable && !sImpSwimSubscribed)
 				{
-					ModEvents.UpdateFrame += OnImpSwimFrame;
+					sImpVisualSubscription = ModLevelEventApi.On(ModLevelEventKind.ZombieVisualChanged, OnImpVisualChanged);
 					sImpSwimSubscribed = true;
 				}
 			}
@@ -395,27 +395,25 @@ namespace MagicEdition.Gameplay
 		}
 
 		private static bool sImpSwimSubscribed;
-		private static void OnImpSwimFrame(object sender, ModFrameEventArgs e)
+		private static IDisposable sImpVisualSubscription;
+		/// <summary>事件驱动维护：仅在宿主报告该僵尸池/高度/啃食/重动画状态变化时更新，只处理带召唤小鬼标记的对象，不再每帧扫描全盘僵尸。</summary>
+		private static void OnImpVisualChanged(ModLevelFlowContext e)
 		{
 			try
 			{
-				object board = ModSceneQuery.CurrentBoard();
-				if (board == null || !sImpSwimAvailable) return;
-				ModZombieView[] views = ModSceneApi.GetZombies(board, false);
-				for (int i = 0; i < views.Length; i++)
-				{
-					object z = views[i].Zombie;
-					if (z == null) continue;
+					if (!sImpSwimAvailable || e == null) return;
+					object z = e.Target;
+					if (z == null) return;
 					ImpSwimState st;
 					// Zombie 对象会被对象池复用：旧召唤小鬼死亡后，同一个 raw 对象可能被重新初始化为普通/植物僵尸，
-					// ConditionalWeakTable 的旧条目不会自动按 Reset 清理。必须每帧以实体持久化标记为准校验当前身份；
+					// ConditionalWeakTable 的旧条目不会自动按 Reset 清理。事件到达时以实体持久化标记校验当前身份；
 					// 不是带标记的召唤小鬼时立即移除旧条目，绝不把扩展重动画/抬升施加到复用该对象的新僵尸上。
 					string mark;
 					try { mark = ModSaveApi.GetEntityData(z, SummonedImpMarkKey); } catch { mark = null; }
 					if (!string.Equals(mark, "1", StringComparison.Ordinal))
 					{
 						sSummonedImps.Remove(z);
-						continue;
+						return;
 					}
 					if (!sSummonedImps.TryGetValue(z, out st) || st == null)
 					{
@@ -448,15 +446,14 @@ namespace MagicEdition.Gameplay
 							ModAnimTrackApi.PlayTrackAnimation(z, "anim_eat", ReanimLoopType.REANIM_LOOP, 0, 0f);
 							Invoke(z, sUpdateAnimSpeed);
 						}
-						continue;
+						return;
 					}
 					st.Water = inPool;
-					// 不依赖“只在状态切换时设置一次”：读档后的首帧、原版检查泳池/SetupReanimLayers、啃食切 anim_eat 都可能覆盖渲染组或轨道实例。
-					// 每帧重申整体抬升 + 泳圈/白浪显隐，保证水中（含啃食/入水/离水过渡）泳圈始终盖在泳池之上，上岸后抬升归零而泳圈保留。
+					// 仅在宿主通知池/高度/啃食/重动画实例变化时重申整体抬升 + 泳圈/白浪显隐；
+					// 事件也覆盖读档后首次更新、原版 CheckForPool、StartEating/StopEating 切换导致的渲染组或轨道可见性变化。
 					ApplyImpSwimVisuals(z, inPool, st.RingWorn);
 					// 动画播放切换完全交给原版：StartEating 播 anim_eat，StopEating→StartWalkAnim 在泳池中自动以原版混合过渡到 anim_swim。
 					// MOD 绝不在啃食结束/恢复时重播或替换主体动画，只维护上面的抬升与渲染层显隐，避免重置动画时间线造成姿态跳变。
-				}
 			}
 			catch (Exception ex) { SpellLogger.Warn("[imp_swim] frame update failed: " + ex.Message); }
 		}
@@ -572,7 +569,7 @@ namespace MagicEdition.Gameplay
 		public static void Shutdown()
 		{
 			try { ModVanillaObjectApi.UnregisterZombieBehaviour((int)ZombieType.ZOMBIE_NORMAL); } catch { }
-			if (sImpSwimSubscribed) { try { ModEvents.UpdateFrame -= OnImpSwimFrame; } catch { } sImpSwimSubscribed = false; }
+			if (sImpSwimSubscribed) { try { sImpVisualSubscription?.Dispose(); } catch { } sImpVisualSubscription = null; sImpSwimSubscribed = false; }
 			try { if (!string.IsNullOrEmpty(sImpSwimReanimId)) ModReanimRegistry.UnregisterReanim(sImpSwimReanimId); } catch { }
 			sImpSwimAvailable = false; sImpSwimReanimId = string.Empty;
 			foreach (string id in new string[] { Elite1Id, Elite2Id, SummonedNormalId, SummonedEliteId })

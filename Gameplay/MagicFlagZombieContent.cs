@@ -124,6 +124,7 @@ namespace MagicEdition.Gameplay
 		public const int MindSelectionEveryCasts = 5; // 5 * 200 = 1000 ticks
 		public const int MindDrivePeriodTicks = 200;
 		public const int MindEffect2CooldownTicks = 3000;
+		private const int GarlicYuckyHoldTimeTicks = 168; // 原版 GameConstants.YUCKI_HOLD_TIME（69+99）：大蒜反应到此时换行
 		public const float MindSpeedMultiplier = 4f;
 		public const int MindRoundTicks = 1000;
 		public const int MindSpeedContributionTicks = MindRoundTicks;
@@ -154,6 +155,10 @@ namespace MagicEdition.Gameplay
 		private static readonly FieldInfo sZX = ZField("mX");
 		private static readonly FieldInfo sZDead = ZField("mDead");
 		private static readonly FieldInfo sZTargetPlant = ZField("mTargetPlantID");
+		private static readonly FieldInfo sZYuckyFace = ZField("mYuckyFace");
+		private static readonly FieldInfo sZYuckyFaceCounter = ZField("mYuckyFaceCounter");
+		private static readonly FieldInfo sZYuckyToRow = ZField("mYuckyToRow");
+		private static readonly FieldInfo sZYuckySwitchRowsLate = ZField("mYuckySwitchRowsLate");
 
 		private static readonly FieldInfo sPHealth = PField("mPlantHealth");
 		private static readonly FieldInfo sPMaxHealth = PField("mPlantMaxHealth");
@@ -167,6 +172,7 @@ namespace MagicEdition.Gameplay
 
 		private static readonly MethodInfo sZIsDeadOrDying = sZombieT != null ? sZombieT.GetMethod("IsDeadOrDying", BindingFlags.Public | BindingFlags.Instance, null, Type.EmptyTypes, null) : null;
 		private static readonly MethodInfo sZStopEating = sZombieT != null ? sZombieT.GetMethod("StopEating", BindingFlags.Public | BindingFlags.Instance, null, Type.EmptyTypes, null) : null;
+		private static readonly MethodInfo sZStartWalkAnim = sZombieT != null ? sZombieT.GetMethod("StartWalkAnim", BindingFlags.Public | BindingFlags.Instance, null, new Type[] { typeof(byte) }, null) : null;
 		private static readonly MethodInfo sZUpdateAnimSpeed = sZombieT != null ? sZombieT.GetMethod("UpdateAnimSpeed", BindingFlags.Public | BindingFlags.Instance, null, Type.EmptyTypes, null) : null;
 		private static readonly MethodInfo sZSetRow = sZombieT != null ? sZombieT.GetMethod("SetRow", BindingFlags.Public | BindingFlags.Instance, null, new Type[] { typeof(int) }, null) : null;
 		private static readonly MethodInfo sZGetPosYForRow = sZombieT != null ? sZombieT.GetMethod("GetPosYBasedOnRow", BindingFlags.Public | BindingFlags.Instance, null, new Type[] { typeof(int) }, null) : null;
@@ -396,6 +402,7 @@ namespace MagicEdition.Gameplay
 			public int MindFxExpireTick;
 			public int MindCharmFxTick = -100000;
 			public object MindCharmTarget;
+			public int DriveFxTick = -100000;
 			public readonly HashSet<object> ConfusedPlants = new HashSet<object>(RefComparer.Instance);
 
 			public void ResetMembers(object board, int entityId)
@@ -404,6 +411,7 @@ namespace MagicEdition.Gameplay
 				BloodMistCasts = 0; BloodAcidCasts = 0;
 				MindCastIndex = 0; MindMode = 0; MindModeExpireTick = 0; MindEffect2ReadyTick = 0;
 				MindFxMode = 0; MindFxStartTick = 0; MindFxExpireTick = 0; MindCharmFxTick = -100000; MindCharmTarget = null;
+				DriveFxTick = -100000;
 				ConfusedPlants.Clear();
 			}
 		}
@@ -444,7 +452,17 @@ namespace MagicEdition.Gameplay
 			public object TargetPlant;
 		}
 
+		/// <summary>一次由 MOD 驱使触发的原版大蒜反应：由原生 Zombie.Animate/UpdateYuckyFace 播放面部表情与行走换行，这里只校正目标方向。</summary>
+		private sealed class GarlicDriveAnim
+		{
+			public object Board;
+			public int DesiredRow;
+			public int ElapsedTicks;
+			public float OriginalVelocityX;
+		}
+
 		private static ConditionalWeakTable<object, CasterState> sStates = new ConditionalWeakTable<object, CasterState>();
+		private static ConditionalWeakTable<object, GarlicDriveAnim> sDriveAnims = new ConditionalWeakTable<object, GarlicDriveAnim>();
 		private static ConditionalWeakTable<object, SpeedRuntime> sSpeedRuntimes = new ConditionalWeakTable<object, SpeedRuntime>();
 		private static readonly Dictionary<object, int> sConfusionRefCounts = new Dictionary<object, int>(RefComparer.Instance);
 		private static readonly object sAuraGate = new object();
@@ -471,6 +489,7 @@ namespace MagicEdition.Gameplay
 				lock (sFxGate) sSmiteFx.Clear();
 				sConfusionRefCounts.Clear();
 				sStates = new ConditionalWeakTable<object, CasterState>();
+				sDriveAnims = new ConditionalWeakTable<object, GarlicDriveAnim>();
 				sSpeedRuntimes = new ConditionalWeakTable<object, SpeedRuntime>();
 			}
 			RegisterStatuses();
@@ -486,6 +505,7 @@ namespace MagicEdition.Gameplay
 					using (ModContext.Activate(new ModOwner(OwnerId, "magic_edition", typeof(MagicFlagZombieContent).Assembly)))
 					{
 						ModLevelEventApi.ZombieDied += OnZombieDied;
+						ModLevelEventApi.ZombieUpdated += OnZombieUpdated;
 						ModZombieDamageApi.ZombieTakingDamage += OnZombieTakingDamage;
 						sCastInterceptor = SpellInterceptorPipeline.Register(SpellInterceptorStage.PreCast, OnPlantSpellPreCast, 0);
 					}
@@ -519,6 +539,7 @@ namespace MagicEdition.Gameplay
 				using (ModContext.Activate(new ModOwner(OwnerId, "magic_edition", typeof(MagicFlagZombieContent).Assembly)))
 				{
 					ModLevelEventApi.ZombieDied -= OnZombieDied;
+					ModLevelEventApi.ZombieUpdated -= OnZombieUpdated;
 					ModZombieDamageApi.ZombieTakingDamage -= OnZombieTakingDamage;
 				}
 			}
@@ -581,6 +602,7 @@ namespace MagicEdition.Gameplay
 					TickIntervalTicks = AcidDoTTickIntervalTicks,
 					DamagePerTickResolver = ctx => 1f,
 					SpeedMultiplier = 1f, SpeedMultiplierResolver = ResolveAcidifiedSpeed,
+					AffectsSpeed = true, AffectsLogicUpdates = false,
 					TintR = 190, TintG = 232, TintB = 128, PersistAcrossSave = false
 				});
 
@@ -629,6 +651,7 @@ namespace MagicEdition.Gameplay
 					TargetEntity = ModStatusTarget.Zombie, Polarity = ModStatusPolarity.Buff,
 					DurationTicks = DrumAuraContributionTicks + DrumAuraGraceTicks, MaxStacks = 1, StackMode = ModStatusStackMode.Refresh,
 					SpeedMultiplier = 1f, SpeedMultiplierResolver = ResolveDrumSpeed, PersistAcrossSave = false
+					, AffectsSpeed = true, AffectsLogicUpdates = false
 				});
 
 				// 鼓动反噬：自身速度 ×0.5，只施加一次（实体 KV 标记 + 持久状态），与其它倍率乘算。
@@ -638,6 +661,7 @@ namespace MagicEdition.Gameplay
 					TargetEntity = ModStatusTarget.Zombie, Polarity = ModStatusPolarity.Debuff,
 					DurationTicks = DrumSelfSlowDurationTicks, MaxStacks = 1, StackMode = ModStatusStackMode.Refresh,
 					SpeedMultiplier = DrumSelfMultiplier, PersistAcrossSave = true
+					, AffectsSpeed = true, AffectsLogicUpdates = false
 				});
 			}
 			try
@@ -1352,6 +1376,7 @@ namespace MagicEdition.Gameplay
 			object board = ctx.TheBoard;
 			object caster = RawZombieOf(ctx);
 			if (board == null || caster == null || !IsLivingZombie(caster)) return;
+			try { GetCasterState(caster, board).DriveFxTick = SpellSystem.GetCurrentTick(board); } catch { }
 			ExecuteDrive(board, caster, ctx.Rng);
 		}
 
@@ -1581,7 +1606,89 @@ namespace MagicEdition.Gameplay
 				}
 			}
 			if (target == row) return false;
-			return TryChangeZombieRow(board, zombie, target);
+			return TryStartGarlicDrive(board, zombie, target);
+		}
+
+		/// <summary>
+		/// 驱使不再瞬移换行：启动原版大蒜反应字段，由原版 Zombie.Animate→UpdateYuckyFace 播放嫌弃脸/摇头停顿/走回路线。
+		/// 原版到第168tick会随机选一个合法相邻方向；ZombieUpdated 回调在目标与原策略不一致时立即校正。
+		/// </summary>
+		private static bool TryStartGarlicDrive(object board, object zombie, int targetRow)
+		{
+			if (board == null || zombie == null || !IsLivingZombie(zombie)) return false;
+			if (!IsValidRowSwitchTarget(board, targetRow)) return false;
+			int row = Get(sZRow, zombie, -1);
+			if (row < 0 || row == targetRow || Math.Abs(targetRow - row) != 1) return false;
+			if (sZYuckyFace == null || sZSetRow == null || sBoardSwitchRow == null) return TryChangeZombieRow(board, zombie, targetRow);
+			// 已处于原版大蒜/上一次驱使反应中则不重叠启动；下一次周期再尝试。
+			if (Get(sZYuckyFace, zombie, false)) return false;
+			try
+			{
+				float originalVel = Get(sZVelX, zombie, 0f);
+				Invoke(zombie, sZStopEating);
+				Set(sZTargetPlant, zombie, null);
+				// 仅借用原版 yuckyFace 对行走动画的静音冻结与禁止啃食语义；每次事件立即把计数器清零，绝不达到原版嫌弃脸/音效阈值。
+				Set(sZYuckyFace, zombie, true);
+				Set(sZYuckyFaceCounter, zombie, 0);
+				Set(sZYuckyToRow, zombie, targetRow);
+				Set(sZYuckySwitchRowsLate, zombie, false);
+				Set(sZVelX, zombie, 0f); // 静默原地停顿，不播放嫌弃脸/FOLEY_YUCK
+				sDriveAnims.Remove(zombie);
+				sDriveAnims.Add(zombie, new GarlicDriveAnim { Board = board, DesiredRow = targetRow, OriginalVelocityX = originalVel });
+				return true;
+			}
+			catch (Exception ex) { SpellLogger.Warn("[flag-zombie] garlic drive start failed: " + ex.Message); return false; }
+		}
+
+		/// <summary>
+		/// 每只僵尸 Update 后：清空借用的 yucky 计数器，阻止原版 ShowYuckyFace/FOLEY_YUCK 分支；
+		/// MOD 自己累计与原版换行时点相同的168tick静默停顿，随后恢复行走动画并切换行列表，由原版 UpdateZombiePosition 平滑移动到新行。
+		/// </summary>
+		private static void OnZombieUpdated(object sender, ModZombieEventArgs e)
+		{
+			try
+			{
+				object zombie = e != null ? e.Zombie : null;
+				if (zombie == null) return;
+				GarlicDriveAnim anim;
+				if (!sDriveAnims.TryGetValue(zombie, out anim) || anim == null) return;
+				if (IsDeadOrDying(zombie)) { sDriveAnims.Remove(zombie); return; }
+				if (!Get(sZYuckyFace, zombie, false))
+				{
+					// 被其它原版逻辑/伤害强制清掉反应标志时安全中止，不留下零速度。
+					sDriveAnims.Remove(zombie);
+					if (Get(sZVelX, zombie, 0f) == 0f && anim.OriginalVelocityX != 0f) Set(sZVelX, zombie, anim.OriginalVelocityX);
+					return;
+				}
+				// 压制原版阈值：计数器每帧被重置为0，69tick表情与音效永不触发。
+				Set(sZYuckyFaceCounter, zombie, 0);
+				Set(sZYuckySwitchRowsLate, zombie, false);
+				Set(sZYuckyToRow, zombie, anim.DesiredRow);
+				anim.ElapsedTicks++;
+				if (anim.ElapsedTicks < GarlicYuckyHoldTimeTicks) return;
+				object board = anim.Board;
+				int current = Get(sZRow, zombie, -1);
+				int desired = anim.DesiredRow;
+				sDriveAnims.Remove(zombie);
+				Set(sZYuckyFace, zombie, false);
+				Set(sZYuckyFaceCounter, zombie, 0);
+				Set(sZYuckySwitchRowsLate, zombie, false);
+				if (board == null || current < 0 || !IsValidRowSwitchTarget(board, desired))
+				{
+					if (anim.OriginalVelocityX != 0f) Set(sZVelX, zombie, anim.OriginalVelocityX);
+					return;
+				}
+				// 与原版第168tick相同：先恢复行走动画/速度，再将行列表与 mRow 切到目标相邻行；不直接改 mPosY，让原版行走逐帧平滑过道。
+				if (sZStartWalkAnim != null) sZStartWalkAnim.Invoke(zombie, new object[] { (byte)20 });
+				else Set(sZVelX, zombie, anim.OriginalVelocityX);
+				if (current != desired)
+				{
+					sBoardSwitchRow.Invoke(board, new object[] { zombie, desired });
+					sZSetRow.Invoke(zombie, new object[] { desired });
+				}
+				Invoke(zombie, sZUpdateAnimSpeed);
+			}
+			catch (Exception ex) { SpellLogger.Warn("[flag-zombie] silent drive update failed: " + ex.Message); }
 		}
 
 		/// <summary>
@@ -2096,6 +2203,10 @@ namespace MagicEdition.Gameplay
 					if (HasStatusSafe(raw, HolyShieldStatusId)) DrawHolyShieldRing(board, raw, tick);
 					if (HasStatusSafe(raw, StrongLightErosionStatusId)) DrawErosionMark(board, raw, tick);
 					if (HasStatusSafe(raw, BloodMistHealStatusId)) DrawBloodHealPlus(board, raw, tick);
+					if (HasStatusSafe(raw, AcidifiedStatusId)) DrawAcidifiedDroplets(board, raw, tick);
+					float drumMult = GetDrumSpeedMultiplier(board, raw);
+					if (drumMult >= 1.5f && drumMult < 3.5f) DrawDrumSpeedFx(board, raw, tick);
+					if (HasStatusSafe(raw, DrumSelfSlowStatusId)) DrawDrumSelfSlowFx(board, raw, tick);
 				}
 				DrawMindControlFx(board, zombies, tick);
 				ModPlantView[] plants = ModSceneApi.GetPlants(board, false);
@@ -2104,6 +2215,7 @@ namespace MagicEdition.Gameplay
 					object raw = plants[i].Plant;
 					if (raw == null || IsPlantDead(raw)) continue;
 					if (HasStatusSafe(raw, ExcommunicationStatusId)) DrawExcommunicationMark(board, raw, tick);
+					if (HasStatusSafe(raw, ConfusionStatusId)) DrawConfusionFx(board, raw, tick);
 				}
 				List<AuraSource> auras = GetActiveAuraSnapshot(board, tick);
 				if (auras.Count > 0)
@@ -2126,6 +2238,122 @@ namespace MagicEdition.Gameplay
 		{
 			try { return ModStatusRegistry.HasStatus(entity, statusId); }
 			catch { return false; }
+		}
+
+		/// <summary>混乱：受影响植物头顶紫蓝色旋转眩晕星环 + 双向打转的虚线弧，明确区别于永久魅惑的紫色染色。</summary>
+		private static void DrawConfusionFx(object board, object plant, int tick)
+		{
+			float x, y, w, h;
+			if (!TryGetBounds(board, plant, out x, out y, out w, out h)) return;
+			int cx = (int)Math.Round(x + w * 0.5f);
+			int cy = (int)Math.Round(y + Math.Max(2f, h * 0.16f));
+			float rx = Math.Max(14f, w * 0.34f);
+			float ry = Math.Max(4f, rx * 0.32f);
+			float a = tick * 0.13f;
+			byte pulse = (byte)(185 + (int)(Math.Sin(tick * 0.17f) * 45f));
+			DrawEllipseArc(cx, cy, rx + 5f, ry + 3f, a, 4.9f, 12, 1, new SexyColor(116, 104, 255, (byte)(pulse / 2)));
+			for (int i = 0; i < 3; i++)
+			{
+				float ang = a + i * 2.094f;
+				int sx = cx + (int)Math.Round(Math.Cos(ang) * rx);
+				int sy = cy + (int)Math.Round(Math.Sin(ang) * ry);
+				// 小星形：中心亮点 + 十字星芒
+				ModUIPaint.Circle(sx, sy, 3, new SexyColor(132, 120, 255, pulse));
+				ModDrawApi.DrawLine(sx - 4, sy, sx + 4, sy, 1, new SexyColor(235, 225, 255, pulse));
+				ModDrawApi.DrawLine(sx, sy - 4, sx, sy + 4, 1, new SexyColor(235, 225, 255, pulse));
+			}
+			// 打转小螺旋，强化“晕头转向”反馈
+			int prevX = cx, prevY = cy + 1;
+			for (int seg = 1; seg <= 8; seg++)
+			{
+				float ang = tick * 0.17f - seg * 0.5f;
+				float rad = seg * 1.25f;
+				int nx = cx + (int)(Math.Cos(ang) * rad);
+				int ny = cy + (int)(Math.Sin(ang) * rad * 0.55f);
+				ModDrawApi.DrawLine(prevX, prevY, nx, ny, 1, new SexyColor(170, 150, 255, (byte)(210 - seg * 14)));
+				prevX = nx; prevY = ny;
+			}
+		}
+
+		/// <summary>鼓动加速（2x）：受激励僵尸身后橙金色扩散鼓点声波弧 + 身周向上跃动的金色节拍粒子。</summary>
+		private static void DrawDrumSpeedFx(object board, object zombie, int tick)
+		{
+			float x, y, w, h;
+			if (!TryGetBounds(board, zombie, out x, out y, out w, out h)) return;
+			int cx = (int)Math.Round(x + w * 0.5f);
+			int cy = (int)Math.Round(y + h * 0.48f);
+			float rx = Math.Max(20f, w * 0.58f);
+			float ry = Math.Max(9f, h * 0.25f);
+			float beat = (tick % 50) / 50f;
+			for (int side = 0; side < 2; side++)
+			{
+				int dir = side == 0 ? -1 : 1;
+				for (int wave = 0; wave < 3; wave++)
+				{
+					float p = (beat + wave * 0.33f) % 1f;
+					byte alpha = (byte)Math.Max(0, 225 * (1f - p));
+					int centerX = cx + dir * (int)(rx + p * 26f);
+					DrawEllipseArc(centerX, cy, 10f + p * 8f, ry + p * 5f, dir > 0 ? -0.95f : (float)Math.PI - 0.95f, 1.9f, 6, 2, new SexyColor(255, 176, 54, alpha));
+				}
+			}
+			// 头顶上冲的三枚节拍箭头（暖橙金，区别于心灵操纵的紫色电弧）
+			int baseY = (int)Math.Round(y + h * 0.12f);
+			for (int k = 0; k < 3; k++)
+			{
+				int ph = (tick + k * 17) % 50;
+				float lift = ph / 50f;
+				int px = cx - 26 + k * 26;
+				int py = baseY - (int)(lift * 22f) - k % 2 * 5;
+				byte a = (byte)Math.Max(0, 220 * (1f - lift));
+				SexyColor c = k == 1 ? new SexyColor(255, 218, 98, a) : new SexyColor(255, 138, 48, a);
+				ModUIPaint.Circle(px, py, 3, c);
+				ModDrawApi.DrawLine(px, py + 5, px + 4, py + 9, 2, c);
+				ModDrawApi.DrawLine(px, py + 5, px - 4, py + 9, 2, c);
+			}
+			DrawEllipseArc(cx, cy + 4, rx, ry, tick * 0.06f, 2.0f, 8, 2, new SexyColor(255, 190, 72, (byte)(160 + (int)(55 * Math.Sin(tick * 0.25f)))));
+		}
+
+		/// <summary>鼓动自身反噬：施法者头顶下落的重压箭头与脚下暗橙灰色迟滞环。</summary>
+		private static void DrawDrumSelfSlowFx(object board, object zombie, int tick)
+		{
+			float x, y, w, h;
+			if (!TryGetBounds(board, zombie, out x, out y, out w, out h)) return;
+			int cx = (int)Math.Round(x + w * 0.5f);
+			int cy = (int)Math.Round(y + h * 0.48f);
+			float rx = Math.Max(20f, w * 0.58f);
+			float ry = Math.Max(8f, h * 0.25f);
+			byte a = (byte)(170 + (int)(40f * Math.Sin(tick * 0.15f)));
+			DrawEllipseArc(cx, cy + 8, rx, ry, -tick * 0.025f, 5.2f, 12, 2, new SexyColor(168, 122, 106, a));
+			int bob = (int)(Math.Sin(tick * 0.18f) * 3f);
+			int ay = (int)Math.Round(y + h * 0.10f) + bob;
+			for (int k = 0; k < 2; k++)
+			{
+				SexyColor c = new SexyColor(206, 142, 116, (byte)(210 - k * 65));
+				int top = ay - 10 - k * 9;
+				ModDrawApi.DrawLine(cx, top, cx - 7, top + 8, 2, c);
+				ModDrawApi.DrawLine(cx, top, cx + 7, top + 8, 2, c);
+			}
+			ModDrawApi.DrawLine(cx, ay - 8, cx, ay + 5, 2, new SexyColor(206, 142, 116, 205));
+		}
+
+		/// <summary>酸化状态个体反馈：受影响植物/僵尸头顶缓慢滴落的黄绿色酸液珠。</summary>
+		private static void DrawAcidifiedDroplets(object board, object entity, int tick)
+		{
+			float x, y, w, h;
+			if (!TryGetBounds(board, entity, out x, out y, out w, out h)) return;
+			int cx = (int)Math.Round(x + w * 0.5f);
+			int top = (int)Math.Round(y);
+			for (int k = 0; k < 3; k++)
+			{
+				int phase = (tick + k * 23) % 70;
+				float p = phase / 70f;
+				byte a = (byte)Math.Max(0, 210 * (1f - p));
+				int spacing = Math.Max(8, (int)(w / 5f));
+				int px = cx + (k - 1) * spacing;
+				int py = top - 6 + (int)(p * 24f);
+				ModUIPaint.Circle(px, py, 2, new SexyColor(168, 230, 92, a));
+				ModDrawApi.DrawLine(px, py - 4, px, py - 1, 1, new SexyColor(196, 244, 120, a));
+			}
 		}
 
 		/// <summary>
@@ -2152,6 +2380,26 @@ namespace MagicEdition.Gameplay
 					int cy = (int)Math.Round(y + h * 0.48f);
 					float rx = Math.Max(22f, w * 0.68f);
 					float ry = Math.Max(10f, h * 0.28f);
+					// 普通“驱使”被动每次释放：施法者身周扩散洋红命令波，与持续10s的心灵操纵·驱使子模式可叠加。
+					int driveAge = tick - st.DriveFxTick;
+					if (driveAge >= 0 && driveAge <= 120)
+					{
+						float dp = driveAge / 120f;
+						float dFade = 1f - dp;
+						byte da = (byte)Math.Max(0, 235 * dFade);
+						float drx = rx + dp * 34f, dry = ry + dp * 17f;
+						DrawEllipseArc(cx, cy, drx, dry, tick * 0.10f, 5.4f, 14, 2, new SexyColor(226, 90, 255, da));
+						DrawEllipseArc(cx, cy, drx * 0.72f, dry * 0.72f, -tick * 0.14f, 4.0f, 10, 1, new SexyColor(255, 184, 250, da));
+						// 向外发出的三枚命令信号箭头
+						for (int k = 0; k < 3; k++)
+						{
+							int dx = cx + (int)Math.Cos(k * 2.094f - 0.52f) * (int)(drx + 8f);
+							int dy = cy + (int)Math.Sin(k * 2.094f - 0.52f) * (int)(dry + 4f);
+							ModUIPaint.Circle(dx, dy, 3, new SexyColor(255, 150, 235, da));
+							ModDrawApi.DrawLine(dx - 4, dy, dx + 4, dy, 1, new SexyColor(255, 225, 250, da));
+							ModDrawApi.DrawLine(dx, dy - 4, dx, dy + 4, 1, new SexyColor(255, 225, 250, da));
+						}
+					}
 					if (st.MindFxMode == 1 && tick >= st.MindFxStartTick && tick < st.MindFxExpireTick)
 					{
 						float angle = tick * 0.11f;

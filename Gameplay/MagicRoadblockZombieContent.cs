@@ -64,6 +64,7 @@ namespace MagicEdition.Gameplay
 		public const int ChuifeiSlowDurationTicks = 1000000;
 		public const float ChuifeiSlowMultiplier = 0.25f; // 吹飞后自身速率乘以 1/4
 		public const float ChuansuoStepMultiplier = 0.8f; // 穿梭后速率乘以 0.8
+		public const float ChuansuoLandingMarginCells = 0.125f; // 落点只越过植物格左边界1/8格，刚好进入左侧相邻格
 		public const float BaseRoadblockSpeedMultiplier = 2f; // 本体速度为常规的 2 倍
 		public const float CircleRadiusCells = 1.5f; // 3x3 圆半径（以施法者所在格尺寸归一）
 		public const float DefaultCellWidth = 80f;
@@ -83,6 +84,7 @@ namespace MagicEdition.Gameplay
 		public const int Elite2HelmHealth = 370;
 
 		private const string BaseSpeedSaveKey = "magic_edition:roadblock.base_speed.v1";
+		private const string ChuifeiUsedSaveKey = "magic_edition:roadblock.chuifei_used.v1";
 		private const string ShuttleFactorSaveKey = "magic_edition:roadblock.shuttle_factor.v1";
 		private const string SuXingCastsSaveKey = "magic_edition:roadblock.hufeng_suxing_casts.v1";
 
@@ -110,6 +112,12 @@ namespace MagicEdition.Gameplay
 			: null;
 		private static readonly MethodInfo sUpdateAnimSpeed = sZombieT != null
 			? sZombieT.GetMethod("UpdateAnimSpeed", BindingFlags.Public | BindingFlags.Instance, null, Type.EmptyTypes, null)
+			: null;
+		private static readonly MethodInfo sStopEating = sZombieT != null
+			? sZombieT.GetMethod("StopEating", BindingFlags.Public | BindingFlags.Instance, null, Type.EmptyTypes, null)
+			: null;
+		private static readonly MethodInfo sGetZombieAttackRect = sZombieT != null
+			? sZombieT.GetMethod("GetZombieAttackRect", BindingFlags.Public | BindingFlags.Instance, null, Type.EmptyTypes, null)
 			: null;
 		private static readonly MethodInfo sCheckForBoardEdge = sZombieT != null
 			? sZombieT.GetMethod("CheckForBoardEdge", BindingFlags.Public | BindingFlags.Instance, null, Type.EmptyTypes, null)
@@ -459,6 +467,8 @@ namespace MagicEdition.Gameplay
 				StackMode = ModStatusStackMode.Refresh,
 				SpeedMultiplier = 1f,
 				SpeedMultiplierResolver = ResolveSpeedStatus,
+				AffectsSpeed = true,
+				AffectsLogicUpdates = false,
 				PersistAcrossSave = false // 光环/共享加速为战斗内时效状态，由施法者绑定持续刷新
 			});
 			ModStatusRegistry.RegisterStatus(new ModStatusDefinition
@@ -470,6 +480,8 @@ namespace MagicEdition.Gameplay
 				MaxStacks = 1,
 				StackMode = ModStatusStackMode.Refresh,
 				SpeedMultiplier = ChuifeiSlowMultiplier,
+				AffectsSpeed = true,          // 实际行走位移与行走动画 ×1/4
+				AffectsLogicUpdates = false,  // 不降低逻辑更新次数：啃咬动画与节拍保持原版速度
 				PersistAcrossSave = true
 			});
 			try
@@ -551,7 +563,7 @@ namespace MagicEdition.Gameplay
 			ZombieSpellRollModule.RegisterSpellAttachment(SpellChuansuo, AttachRolledSpell);
 			// 读档恢复绑定需要内容初始化时即注册各法术的持久化工厂（参数与 AttachRolledSpell/BindSpell 一致）
 			RegisterZombieBindingPersistFactory(SpellFengxing, SpellBindingTriggers.Interval, FengxingAuraIntervalTicks, null, 0);
-			RegisterZombieBindingPersistFactory(SpellHufeng, SpellBindingTriggers.Interval, HufengIntervalTicks, HufengForwardCondition, HufengMaxCasts);
+			RegisterZombieBindingPersistFactory(SpellHufeng, SpellBindingTriggers.Interval, HufengIntervalTicks, HufengOnlyCondition, HufengMaxCasts);
 			RegisterZombieBindingPersistFactory(SpellHufengSuXing, SpellBindingTriggers.Interval, HufengSuXingIntervalTicks, HufengForwardCondition, HufengSuXingMaxCasts);
 			RegisterZombieBindingPersistFactory(SpellChuifei, SpellBindingTriggers.ConditionPoll, 0, ChuifeiCondition, ChuifeiMaxCasts);
 			RegisterZombieBindingPersistFactory(SpellChuansuo, SpellBindingTriggers.ConditionPoll, 0, ChuansuoCondition, 0);
@@ -597,6 +609,7 @@ namespace MagicEdition.Gameplay
 		{
 			RoadblockZombieBehaviour vanillaBehaviour = new RoadblockZombieBehaviour { SpeedFactor = BaseRoadblockSpeedMultiplier };
 			ModVanillaObjectApi.RegisterZombieBehaviour((int)ZombieType.ZOMBIE_TRAFFIC_CONE, vanillaBehaviour);
+			// 精英速度直接由宿主按原型的 SpeedScale 相对原版基础速度缩放（精英3 = 原版基础×8），不再叠加路障本体的额外 ×2。
 			RoadblockZombieBehaviour eliteBehaviour = new RoadblockZombieBehaviour { SpeedFactor = 1f };
 
 			ModContentRegistry.RegisterZombieArchetype(new ModZombieArchetypeDefinition
@@ -662,7 +675,7 @@ namespace MagicEdition.Gameplay
 
 		private sealed class RoadblockZombieBehaviour : ModZombieBehaviour
 		{
-			/// <summary>本行为在僵尸基础 mVelX 上的额外倍率：原版路障本体 2f，精英原型自身已通过 SpeedScale 缩放故为 1f。</summary>
+			/// <summary>本行为在僵尸基础 mVelX 上的额外倍率：原版路障本体 2f；精英原型自身由宿主 SpeedScale 相对原版基础速度缩放，故为 1f。</summary>
 			public float SpeedFactor = 1f;
 
 			public override void OnSpawn(ModZombieContext theCtx)
@@ -764,7 +777,7 @@ namespace MagicEdition.Gameplay
 			if (string.Equals(def.Id, SpellFengxing, StringComparison.OrdinalIgnoreCase))
 				return BindSpell(board, zombie, SpellFengxing, SpellBindingTriggers.Interval, FengxingAuraIntervalTicks, null, 0) != null;
 			if (string.Equals(def.Id, SpellHufeng, StringComparison.OrdinalIgnoreCase))
-				return BindSpell(board, zombie, SpellHufeng, SpellBindingTriggers.Interval, HufengIntervalTicks, HufengForwardCondition, HufengMaxCasts) != null;
+				return BindSpell(board, zombie, SpellHufeng, SpellBindingTriggers.Interval, HufengIntervalTicks, HufengOnlyCondition, HufengMaxCasts) != null;
 			if (string.Equals(def.Id, SpellHufengSuXing, StringComparison.OrdinalIgnoreCase))
 				return BindSpell(board, zombie, SpellHufengSuXing, SpellBindingTriggers.Interval, HufengSuXingIntervalTicks, HufengForwardCondition, HufengSuXingMaxCasts) != null;
 			if (string.Equals(def.Id, SpellChuifei, StringComparison.OrdinalIgnoreCase))
@@ -837,8 +850,9 @@ namespace MagicEdition.Gameplay
 				int rows = Math.Max(1, ModNativeWorldApi.GetGridRows(c.BoardObject));
 				int cols = Math.Max(1, ModNativeWorldApi.GetGridColumns(c.BoardObject));
 				int row = Get(sRow, raw, -1);
-				float x = Get(sPosX, raw, 0f);
-				int col = ModNativeWorldApi.DesignPixelToGridX(c.BoardObject, x, 0f);
+				float footX, footY;
+				GetCasterFootDesign(c.BoardObject, raw, out footX, out footY);
+				int col = ModNativeWorldApi.DesignPixelToGridX(c.BoardObject, footX, footY);
 				if (row < 0) row = 0;
 				if (row >= rows) row = rows - 1;
 				if (col < 0) col = 0;
@@ -879,6 +893,38 @@ namespace MagicEdition.Gameplay
 			}
 			catch { }
 			return DefaultCellHeight;
+		}
+
+		/// <summary>施法位置：优先宿主 ModVisualBoundsApi 的当前动画脚底设计坐标；无动画/无头测试替身回退视觉包围盒底边中心，再回退对象位置。</summary>
+		internal static void GetCasterFootDesign(object board, object zombie, out float x, out float y)
+		{
+			x = Get(sPosX, zombie, 0f); y = Get(sPosY, zombie, 0f);
+			float ax = 0f, ay = 0f;
+			try
+			{
+				// 统一使用宿主新增的动画脚底设计坐标 API；异常/未就绪结果校验后回退对象位置。
+				if (board != null && ModVisualBoundsApi.TryGetZombieAnimationFootDesign(zombie, out ax, out ay)
+					&& ax != 0f && ay != 0f
+					&& !float.IsNaN(ax) && !float.IsInfinity(ax) && !float.IsNaN(ay) && !float.IsInfinity(ay)
+					&& Math.Abs(ax - x) <= DefaultCellWidth * 2f && Math.Abs(ay - y) <= DefaultCellHeight * 3f)
+				{
+					x = ax; y = ay; return;
+				}
+			}
+			catch { }
+		}
+
+		/// <summary>范围判定中心：优先宿主 ModVisualBoundsApi 的当前动画包围盒正中心设计坐标；无动画/无头测试替身回退视觉包围盒中心/对象格中心。</summary>
+		internal static bool TryGetZombieAnimationCenterDesign(object board, object zombie, out float x, out float y)
+		{
+			x = y = 0f;
+			if (zombie == null) return false;
+			try { if (ModVisualBoundsApi.TryGetZombieAnimationCenterDesign(zombie, out x, out y)) return true; } catch { }
+			int row = Get(sRow, zombie, 0);
+			// 仅无重动画的测试替身走对象坐标兜底；真实游戏所有僵尸均有重动画，使用上面动画包围盒正中心。
+			x = Get(sPosX, zombie, 0f);
+			y = Get(sPosY, zombie, 0f);
+			return true;
 		}
 
 		private static float GridCenterDesignX(object board, object zombie)
@@ -938,15 +984,13 @@ namespace MagicEdition.Gameplay
 			return dx * dx + dy * dy <= CircleRadiusCells * CircleRadiusCells + 0.0001f;
 		}
 
-		/// <summary>3×3 圆形范围（按施法者所在格宽高归一，碰撞箱判定），返回范围内的僵尸对象（可含/不含施法者自身）。</summary>
+		/// <summary>3×3 圆形范围：施法者与候选均取当前动画包围盒正中心（ModVisualBoundsApi），按施法者格宽高归一做中心点距离判定。</summary>
 		internal static List<object> GetZombiesInCircle(object board, object caster, bool includeCaster)
 		{
 			List<object> result = new List<object>();
 			if (board == null || caster == null) return result;
-			float cl, ct, cr, cb;
-			if (!TryGetZombieDesignBounds(board, caster, out cl, out ct, out cr, out cb)) return result;
-			float cx = (cl + cr) * 0.5f;
-			float cy = (ct + cb) * 0.5f;
+			float cx, cy;
+			if (!TryGetZombieAnimationCenterDesign(board, caster, out cx, out cy)) return result;
 			int casterRow = Get(sRow, caster, 0);
 			float cellW = CellWidth(board, casterRow);
 			float cellH = CellHeight(board, casterRow);
@@ -958,9 +1002,11 @@ namespace MagicEdition.Gameplay
 				if (z == null) continue;
 				if (!includeCaster && ReferenceEquals(z, caster)) continue;
 				if (ModWaveApi.IsNonGameplayZombie(z) || IsDeadOrDying(z)) continue;
-				float zl, zt, zr, zb;
-				if (!TryGetZombieDesignBounds(board, z, out zl, out zt, out zr, out zb)) continue;
-				if (CircleHitsZombieBounds(cx, cy, cellW, cellH, zl, zt, zr, zb)) result.Add(z);
+				float tx, ty;
+				if (!TryGetZombieAnimationCenterDesign(board, z, out tx, out ty)) continue;
+				float dx = (tx - cx) / Math.Max(1f, cellW);
+				float dy = (ty - cy) / Math.Max(1f, cellH);
+				if (dx * dx + dy * dy <= CircleRadiusCells * CircleRadiusCells + 0.0001f) result.Add(z);
 			}
 			return result;
 		}
@@ -1003,7 +1049,8 @@ namespace MagicEdition.Gameplay
 			{
 				float cellW = CellWidth(board, row);
 				if (cellW <= 0f) cellW = DefaultCellWidth;
-				float zombieX = Get(sPosX, zombie, 0f);
+				float zombieX, zombieY;
+				GetCasterFootDesign(board, zombie, out zombieX, out zombieY);
 				ModNativeMowerHandle[] mowers = ModNativeWorldApi.GetLawnMowers(board);
 				for (int i = 0; i < mowers.Length; i++)
 				{
@@ -1023,6 +1070,38 @@ namespace MagicEdition.Gameplay
 			object raw = FindRawZombie(ctx.Bound, ctx.BoardObject);
 			if (raw == null || ModWaveApi.IsNonGameplayZombie(raw) || IsDeadOrDying(raw)) return false;
 			return !IsNearLawnMower(ctx.BoardObject, raw, Get(sRow, raw, -1));
+		}
+
+		/// <summary>纯呼风额外要求施法者同行前方 1 格宽区域内至少有一只其他存活僵尸；否则不释放、不计次数、不产生风效。呼风速行仍只受小推车距离限制。</summary>
+		private static bool HufengOnlyCondition(SpellBindingContext ctx)
+		{
+			if (!HufengForwardCondition(ctx)) return false;
+			object raw = FindRawZombie(ctx.Bound, ctx.BoardObject);
+			return HasHufengFrontTarget(ctx.BoardObject, raw);
+		}
+
+		private static bool HasHufengFrontTarget(object board, object caster)
+		{
+			if (board == null || caster == null) return false;
+			int row = Get(sRow, caster, -1);
+			if (row < 0) return false;
+			float casterX, casterY;
+			GetCasterFootDesign(board, caster, out casterX, out casterY);
+			float cellW = CellWidth(board, row);
+			ModZombieView[] views;
+			try { views = ModSceneApi.GetZombies(board, false); } catch { return false; }
+			for (int i = 0; i < views.Length; i++)
+			{
+				object z = views[i].Zombie;
+				if (z == null || ReferenceEquals(z, caster)) continue;
+				if (ModWaveApi.IsNonGameplayZombie(z) || IsDeadOrDying(z)) continue;
+				if (Get(sRow, z, -1) != row) continue;
+				float zx, zy;
+				if (!TryGetZombieAnimationCenterDesign(board, z, out zx, out zy)) continue;
+				if (zx > casterX + 0.5f || zx < casterX - cellW - 0.5f) continue;
+				return true;
+			}
+			return false;
 		}
 
 		// ===================== 法术效果实现 =====================
@@ -1064,7 +1143,8 @@ namespace MagicEdition.Gameplay
 			int row = Get(sRow, caster, -1);
 			if (row < 0) return;
 			if (IsNearLawnMower(board, caster, row)) return;
-			float casterX = Get(sPosX, caster, 0f);
+			float casterX, casterFootY;
+			GetCasterFootDesign(board, caster, out casterX, out casterFootY);
 			float cellW = CellWidth(board, row);
 			int now = SpellSystem.GetCurrentTick(board);
 			ModZombieView[] views;
@@ -1076,7 +1156,8 @@ namespace MagicEdition.Gameplay
 				if (z == null || ReferenceEquals(z, caster)) continue;
 				if (ModWaveApi.IsNonGameplayZombie(z) || IsDeadOrDying(z)) continue;
 				if (Get(sRow, z, -1) != row) continue;
-				float zx = Get(sPosX, z, 0f);
+				float zx, zy;
+				if (!TryGetZombieAnimationCenterDesign(board, z, out zx, out zy)) continue;
 				// 施法者前方（僵尸朝左走，前方 = 左侧）1 格宽矩形区域
 				if (zx > casterX + 0.5f) continue;
 				if (zx < casterX - cellW - 0.5f) continue;
@@ -1087,8 +1168,10 @@ namespace MagicEdition.Gameplay
 				object z = targets[i];
 				if (MoveZombieForward(board, z, CellWidth(board, Get(sRow, z, row)))) return;
 			}
+			// 前方区域内没有其他存活僵尸：不产生风效；由绑定条件保证不会消耗次数。直接调用的兜底也不播放/不计有效释放。
+			if (targets.Count == 0) return;
 			float centerX = casterX - cellW * 0.5f;
-			float centerY = GridCenterDesignY(board, caster);
+			float centerY = casterFootY;
 			AddGustFx(board, GustKind.Hufeng, centerX, centerY, now, 70, cellW * 0.8f);
 		}
 
@@ -1128,8 +1211,8 @@ namespace MagicEdition.Gameplay
 				if (MoveZombieForward(board, z, CellWidth(board, zrow))) return;
 				ApplySharedBuff(board, z, multiplier, now, caster);
 			}
-			float cx = GridCenterDesignX(board, caster);
-			float cy = GridCenterDesignY(board, caster);
+			float cx, cy;
+			TryGetZombieAnimationCenterDesign(board, caster, out cx, out cy);
 			AddGustFx(board, GustKind.HufengSuXing, cx, cy, now, 60, CellWidth(board, Get(sRow, caster, 0)) * 1.5f);
 			if (castIndex >= HufengSuXingMaxCasts - 1)
 			{
@@ -1177,6 +1260,17 @@ namespace MagicEdition.Gameplay
 			object caster = RawZombieOf(ctx);
 			if (board == null || caster == null) return;
 			if (ModWaveApi.IsNonGameplayZombie(caster) || IsDeadOrDying(caster)) return;
+			// 吹飞对同一只僵尸严格一生仅生效一次（随实体 KV 持久化）：即使存在重复绑定、读档或再次啃咬，也不能二次吹飞或再次减速。
+			if (string.Equals(GetEntityString(caster, ChuifeiUsedSaveKey), "1", StringComparison.Ordinal))
+			{
+				if (IsEating(caster))
+				{
+					if (sStopEating != null) Invoke(caster, sStopEating);
+					if (IsEating(caster)) { Set(sIsEating, caster, false); if (sUpdateAnimSpeed != null) Invoke(caster, sUpdateAnimSpeed); }
+					Set(sTargetPlant, caster, null);
+				}
+				return;
+			}
 			object eaten = GetEatingPlant(caster);
 			if (eaten == null || IsPlantDead(eaten)) return;
 			int row, col;
@@ -1186,6 +1280,7 @@ namespace MagicEdition.Gameplay
 			int cols = Math.Max(1, ModNativeWorldApi.GetGridColumns(board));
 			int[] targetRows = new int[] { row, row - 1, row + 1 };
 			int blownCount = 0;
+			List<object> blownPlants = new List<object>();
 			for (int ri = 0; ri < targetRows.Length; ri++)
 			{
 				int r = targetRows[ri];
@@ -1203,13 +1298,43 @@ namespace MagicEdition.Gameplay
 				// 吹飞 = 直接移除植物，不走植物死亡管线（不触发 plant_died / 植物死亡亡语）
 				Set(sPlantHealth, plant, 0);
 				Set(sPlantDead, plant, true);
+				blownPlants.Add(plant);
 				blownCount++;
 			}
 			if (blownCount <= 0) return;
-			// 被吹飞的植物不复存在：施法者立即结束本次啃咬
-			Set(sIsEating, caster, false);
-			Set(sTargetPlant, caster, null);
-			ModStatusRegistry.ApplyStatus(caster, ChuifeiSlowStatusId, ChuifeiSlowDurationTicks, 1, caster);
+			// 被吹飞的植物不复存在：所有正在啃咬这些植物的僵尸都必须走原版 StopEating 结束啃咬并恢复行走动画，
+			// 不能只清施法者的 mIsEating（其他同桌/相邻格僵尸仍会保持啃咬动画与目标）。
+			StopZombiesEatingBlownPlants(board, blownPlants);
+			SetEntityString(caster, ChuifeiUsedSaveKey, "1");
+			// 迟缓只在首次成功吹飞时施加一次；MaxStacks=1，后续啃咬绝不刷新或叠乘。
+			if (!ModStatusRegistry.HasStatus(caster, ChuifeiSlowStatusId))
+				ModStatusRegistry.ApplyStatus(caster, ChuifeiSlowStatusId, ChuifeiSlowDurationTicks, 1, caster);
+		}
+
+		/// <summary>吹飞后结算：对每个仍以被吹飞植物为目标的僵尸调用原版 StopEating；无真实动画的测试替身则回退清字段。</summary>
+		private static void StopZombiesEatingBlownPlants(object board, List<object> blownPlants)
+		{
+			if (blownPlants == null || blownPlants.Count == 0) return;
+			ModZombieView[] zombies;
+			try { zombies = ModSceneApi.GetZombies(board, false); } catch { return; }
+			for (int i = 0; i < zombies.Length; i++)
+			{
+				object z = zombies[i].Zombie;
+				if (z == null || IsDead(z)) continue;
+				object target = sTargetPlant != null ? sTargetPlant.GetValue(z) : null;
+				if (target == null && IsEating(z)) target = GetEatingPlant(z);
+				bool affected = false;
+				if (target != null)
+				{
+					for (int b = 0; b < blownPlants.Count; b++)
+						if (ReferenceEquals(target, blownPlants[b]) || ReferenceEquals(GetEatingPlant(z), blownPlants[b])) { affected = true; break; }
+				}
+				if (!affected) continue;
+				if (sStopEating != null) Invoke(z, sStopEating);
+				// StopEating 在真实游戏中完成停啃 + StartWalkAnim；若对象没有完整动画上下文或异常未清状态，下面兜底保证不残留错误啃咬目标。
+				if (IsEating(z)) { Set(sIsEating, z, false); if (sUpdateAnimSpeed != null) Invoke(z, sUpdateAnimSpeed); }
+				Set(sTargetPlant, z, null);
+			}
 		}
 
 		private static ModPlantView FindChuansuoTargetPlant(object board, object zombie, out int row, out int col)
@@ -1217,7 +1342,10 @@ namespace MagicEdition.Gameplay
 			row = -1; col = -1;
 			int zrow = Get(sRow, zombie, -1);
 			if (zrow < 0) return default(ModPlantView);
-			float zx = Get(sPosX, zombie, 0f);
+			float zx, zy;
+			GetCasterFootDesign(board, zombie, out zx, out zy);
+			// 动画脚底是身体中心附近，而植物接触容差沿用“僵尸左缘/前缘”尺度；用脚底相对对象原点的偏移把同一接触窗口换算到脚底坐标。
+			float footOffsetX = zx - Get(sPosX, zombie, 0f);
 			float cellW = CellWidth(board, zrow);
 			ModPlantView[] plants;
 			try { plants = ModSceneApi.GetPlants(board, false); } catch { return default(ModPlantView); }
@@ -1229,9 +1357,22 @@ namespace MagicEdition.Gameplay
 				if (!pv.IsValid || pv.Row != zrow) continue;
 				if (IsPlantDead(pv.Plant)) continue;
 				float left = ModNativeWorldApi.GridToDesignX(board, pv.Col, zrow);
-				// 僵尸左缘进入植物格范围（含格右缘外 10px、格左缘内 30px 容差）
-				if (zx > left + cellW + 10f) continue;
-				if (zx < left - 30f) continue;
+				// 以动画脚底为施法位置：脚底进入植物格接触范围（按脚底相对前缘的偏移换算，保留原版外10/内30容差）。
+				bool footTouches = zx <= left + cellW + 10f + footOffsetX && zx >= left - 30f + footOffsetX;
+				// 兜底直接使用原版僵尸啃咬攻击框（真实 mPos/mX 与当前相位决定的接触几何）与植物格水平相交；
+				// 动画包围盒含头手/武器，脚底中心与对象锚点偏移会随姿态变化，不能只靠换算阈值判断是否已接触植物。
+				bool attackRectTouches = false;
+				try
+				{
+					object rectResult = sGetZombieAttackRect != null ? sGetZombieAttackRect.Invoke(zombie, null) : null;
+					if (rectResult is TRect)
+					{
+						TRect attack = (TRect)rectResult;
+						attackRectTouches = attack.mX <= left + cellW && attack.mX + attack.mWidth >= left;
+					}
+				}
+				catch { }
+				if (!footTouches && !attackRectTouches) continue;
 				if (left < bestLeft) { bestLeft = left; best = pv; }
 			}
 			if (!best.IsValid) return default(ModPlantView);
@@ -1273,18 +1414,26 @@ namespace MagicEdition.Gameplay
 			int row, col;
 			ModPlantView plant = FindChuansuoTargetPlant(board, caster, out row, out col);
 			if (!plant.IsValid) return;
-			float zx = Get(sPosX, caster, 0f);
+			float zx, footY;
+			GetCasterFootDesign(board, caster, out zx, out footY);
+			float footOffsetX = zx - Get(sPosX, caster, 0f);
 			float cellLeft = ModNativeWorldApi.GridToDesignX(board, col, row);
 			float cellW = CellWidth(board, row);
-			float pastX = cellLeft - cellW * 0.5625f; // 越过至植物格左侧（约 45 设计像素）
-			SetZombiePositionDesignX(caster, pastX);
-			Set(sIsEating, caster, false);
+			// 动画脚底刚好越过植物左边界进入左侧相邻格（标准80px格宽约10px），不再深入下一格中心，避免位移过长。
+			float pastFootX = cellLeft - Math.Max(1f, cellW * ChuansuoLandingMarginCells);
+			SetZombiePositionDesignX(caster, pastFootX - footOffsetX); // mPosX保存对象原点，需扣回脚底偏移使脚底真正落到目标点
+			// 接触时僵尸可能已进入本帧啃咬：走原版 StopEating 清目标并恢复行走动画，避免传送后仍停在啃咬姿态。
+			if (IsEating(caster))
+			{
+				if (sStopEating != null) Invoke(caster, sStopEating);
+				if (IsEating(caster)) { Set(sIsEating, caster, false); if (sUpdateAnimSpeed != null) Invoke(caster, sUpdateAnimSpeed); }
+			}
 			Set(sTargetPlant, caster, null);
 			rt.ShuttleNextTick = now + ChuansuoCooldownTicks;
 			rt.ShuttleFactor = Math.Max(0.05f, rt.ShuttleFactor * ChuansuoStepMultiplier);
 			SetEntityString(caster, ShuttleFactorSaveKey, rt.ShuttleFactor.ToString("R", CultureInfo.InvariantCulture));
-			float fx = (zx + pastX) * 0.5f;
-			float fy = GridCenterDesignY(board, caster);
+			float fx = (zx + pastFootX) * 0.5f;
+			float fy = footY;
 			AddGustFx(board, GustKind.Chuansuo, fx, fy, now, 45, cellW * 0.7f);
 		}
 
