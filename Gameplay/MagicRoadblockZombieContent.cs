@@ -1387,6 +1387,8 @@ namespace MagicEdition.Gameplay
 			if (raw == null || ModWaveApi.IsNonGameplayZombie(raw) || IsDeadOrDying(raw)) return false;
 			object board = ctx.BoardObject;
 			if (board == null) return false;
+			// 撑杆精英2：穿梭仅在首次成功翻越植物后解锁；其它僵尸保持原行为。
+			if (!MagicPoleVaultZombieContent.CanUseChuansuo(raw)) return false;
 			int now = SpellSystem.GetCurrentTick(board);
 			RoadblockRuntime rt = GetRt(raw, board);
 			if (rt != null)
@@ -1414,6 +1416,7 @@ namespace MagicEdition.Gameplay
 			int row, col;
 			ModPlantView plant = FindChuansuoTargetPlant(board, caster, out row, out col);
 			if (!plant.IsValid) return;
+			if (!MagicPoleVaultZombieContent.AllowOrFanoutChuansuo(board, caster)) return;
 			float zx, footY;
 			GetCasterFootDesign(board, caster, out zx, out footY);
 			float footOffsetX = zx - Get(sPosX, caster, 0f);

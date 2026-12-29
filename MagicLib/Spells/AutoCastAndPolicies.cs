@@ -82,11 +82,13 @@ namespace MagicEdition.Spells
 		{
 			if (board == null) return null;
 			SpellAutoCastApiImpl impl;
+			// ConditionalWeakTable.TryGetValue 本身线程安全：已存在时无需进入全局锁。
+			if (sBoards.TryGetValue(board, out impl)) return impl;
+			if (!create) return null;
 			lock (sGate)
 			{
 				if (!sBoards.TryGetValue(board, out impl))
 				{
-					if (!create) return null;
 					impl = new SpellAutoCastApiImpl(board); sBoards.Add(board, impl);
 				}
 			}
@@ -332,6 +334,8 @@ namespace MagicEdition.Spells
 
 		public void Tick(int now)
 		{
+			// 绝大多数棋盘没有自动施法条目：不创建 due 列表、不查法术运行时。
+			lock (this.mGate) { if (this.mEntries.Count == 0) return; }
 			SpellSystem.BoardRuntime srt = SpellSystem.GetRuntime(this.mBoard, true);
 			if (srt != null) srt.CurrentTick = now;
 			List<AutoCastEntry> due = new List<AutoCastEntry>();
@@ -497,6 +501,8 @@ namespace MagicEdition.Spells
 		internal static void Tick(object board, int now)
 		{
 			List<Attachment> list;
+			// CWT 读取线程安全；没有策略附件时不取全局锁。存在时仍在锁内复制，保留回调期间的快照语义。
+			if (!sAttachments.TryGetValue(board, out list) || list.Count == 0) return;
 			lock (sGate) { if (!sAttachments.TryGetValue(board, out list) || list.Count == 0) return; }
 			Attachment[] snapshot;
 			lock (list) snapshot = list.ToArray();

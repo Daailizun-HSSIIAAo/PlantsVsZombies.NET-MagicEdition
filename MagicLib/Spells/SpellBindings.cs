@@ -327,9 +327,15 @@ namespace MagicEdition.Spells
 		private static BoardState For(object board, bool create)
 		{
 			if (board == null) return null;
-			BoardState s = sBoards.GetValue(board, delegate { return new BoardState(); });
-			if (s == null && create) { s = new BoardState(); sBoards.Add(board, s); }
-			return s;
+			BoardState s;
+			// 只读查询不应偷偷创建并泄漏空 BoardState；创建仅在需要时加锁。
+			if (sBoards.TryGetValue(board, out s)) return s;
+			if (!create) return null;
+			lock (sGate)
+			{
+				if (!sBoards.TryGetValue(board, out s)) { s = new BoardState(); sBoards.Add(board, s); }
+				return s;
+			}
 		}
 		internal static object RawOf(SpellTarget t)
 		{
@@ -724,6 +730,7 @@ namespace MagicEdition.Spells
 			object aimedEntity = null;
 			SpellAimPoint liveAim = default;
 			int position = first;
+			bool invalidated = false;
 			for (int i = 0; i < snap.Length; i++)
 			{
 				Binding b = snap[position];
@@ -731,16 +738,21 @@ namespace MagicEdition.Spells
 				if (b.Invalid || b.Busy) continue;
 				if (b.Bound.Kind == SpellEntityKind.Zombie && ModWaveApi.IsNonGameplayZombie(b.RawKey))
 				{
-					b.Invalid = true; continue;
+					b.Invalid = true; invalidated = true; continue;
 				}
 				if (!b.Bound.IsValid)
 				{
 					// 死亡事件应已同步派发；这里只清理没有 Death 监听或错过事件的失效绑定。
-					b.Invalid = true; continue;
+					b.Invalid = true; invalidated = true; continue;
 				}
 				// 死亡动画先于 Death 事件。保留绑定供亡语触发，暂停周期和条件轮询，避免同一帧重复施法。
 				if (b.Bound.Kind == SpellEntityKind.Zombie && (!b.Bound.Zombie.IsAlive || b.Bound.Health <= 0))
 					continue;
+				bool intervalDue = (b.Opt.Triggers & SpellBindingTriggers.Interval) != 0 && b.Opt.IntervalTicks > 0 && b.NextTick >= 0 && now >= b.NextTick;
+				bool condDue = (b.Opt.Triggers & SpellBindingTriggers.ConditionPoll) != 0 && b.NextConditionTick >= 0 && now >= b.NextConditionTick;
+				// 到期前不读取位置/重建 LastAim：带 AimFactory 的绑定实际触发时由工厂（及 FireCore 兜底）取点，
+				// 未到期时的 LastAim 刷新不参与任何结果。没有 AimFactory 的旧/第三方绑定保留逐 tick 位置跟踪语义。
+				if (!intervalDue && !condDue && b.Opt.AimFactory != null) continue;
 				// 连续绑定在同一只僵尸上的法术共享位置。任何施法尝试都可能经回调改变坐标。
 				if (aimedEntity == null || !ReferenceEquals(aimedEntity, b.RawKey))
 				{
@@ -748,8 +760,6 @@ namespace MagicEdition.Spells
 					aimedEntity = b.Bound.Kind == SpellEntityKind.Zombie ? b.RawKey : null;
 				}
 				if (liveAim.Valid) { b.LastAim = liveAim; b.HasLastAim = true; }
-				bool intervalDue = (b.Opt.Triggers & SpellBindingTriggers.Interval) != 0 && b.Opt.IntervalTicks > 0 && b.NextTick >= 0 && now >= b.NextTick;
-				bool condDue = (b.Opt.Triggers & SpellBindingTriggers.ConditionPoll) != 0 && b.NextConditionTick >= 0 && now >= b.NextConditionTick;
 				if (!intervalDue && !condDue) continue;
 				if (state.Full)
 				{
@@ -766,8 +776,9 @@ namespace MagicEdition.Spells
 				SpellBindingTriggers trigger = intervalDue ? SpellBindingTriggers.Interval : SpellBindingTriggers.ConditionPoll;
 				aimedEntity = null;
 				TryFire(b, trigger, b.Bound, default(SpellTarget), null, trigger == SpellBindingTriggers.Interval ? "interval" : "condition_poll");
+				if (b.Invalid) invalidated = true;
 			}
-			lock (sGate) state.RemoveAll(b => b.Invalid);
+			if (invalidated) lock (sGate) state.RemoveAll(b => b.Invalid);
 		}
 
 		// ================= 事件触发（亡语/受伤/子弹命中/自定义） =================

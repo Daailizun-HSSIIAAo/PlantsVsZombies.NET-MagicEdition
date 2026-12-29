@@ -35,6 +35,8 @@ namespace MagicEdition.Spells
 		}
 		private static readonly object sGate = new object();
 		private static readonly Dictionary<string, ModResourceDefinition> sDefs = new Dictionary<string, ModResourceDefinition>(StringComparer.OrdinalIgnoreCase);
+		// 定义只在注册/注销时变化；发布不可变数组供每 tick 再生读取，避免热路径反复分配 sDefs.Values.ToArray()。
+		private static volatile ModResourceDefinition[] sDefsSnapshot = Array.Empty<ModResourceDefinition>();
 		private static readonly ConditionalWeakTable<object, BoardResourceState> sStates = new ConditionalWeakTable<object, BoardResourceState>();
 
 		public static ModResourceDefinition Register(ModResourceDefinition theDefinition)
@@ -54,6 +56,7 @@ namespace MagicEdition.Spells
 				ModResourceDefinition old;
 				if (sDefs.TryGetValue(id, out old) && old != null && !string.Equals(old.OwnerId, owner, StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("Resource Id collision: " + id);
 				theDefinition.OwnerId = owner; theDefinition.Id = id; sDefs[id] = theDefinition;
+				sDefsSnapshot = sDefs.Values.ToArray();
 				return theDefinition;
 			}
 		}
@@ -82,6 +85,7 @@ namespace MagicEdition.Spells
 					foreach (var entry in sStates) { entry.Value.Values.Remove(id); entry.Value.RegenRemainders.Remove(id); }
 					foreach (var entry in sCapBonus) entry.Value.Remove(id);
 				}
+				if (ids.Length != 0) sDefsSnapshot = sDefs.Values.ToArray();
 				return ids.Length;
 			}
 		}
@@ -95,9 +99,11 @@ namespace MagicEdition.Spells
 		{
 			if (theBoard == null) return null;
 			BoardResourceState st;
+			if (sStates.TryGetValue(theBoard, out st)) return st;
+			if (!theCreate) return null;
 			lock (sGate)
 			{
-				if (!sStates.TryGetValue(theBoard, out st)) { if (!theCreate) return null; st = new BoardResourceState(); sStates.Add(theBoard, st); }
+				if (!sStates.TryGetValue(theBoard, out st)) { st = new BoardResourceState(); sStates.Add(theBoard, st); }
 			}
 			return st;
 		}
@@ -160,7 +166,7 @@ namespace MagicEdition.Spells
 		{
 			if (theBoard == null) return 0;
 			BoardResourceState st = State(theBoard, true);
-			ModResourceDefinition[] defs; lock (sGate) defs = sDefs.Values.ToArray();
+			ModResourceDefinition[] defs = sDefsSnapshot;
 			int events = 0;
 			lock (sGate)
 			{

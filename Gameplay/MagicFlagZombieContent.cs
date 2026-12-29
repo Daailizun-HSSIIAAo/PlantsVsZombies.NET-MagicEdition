@@ -463,6 +463,10 @@ namespace MagicEdition.Gameplay
 
 		private static ConditionalWeakTable<object, CasterState> sStates = new ConditionalWeakTable<object, CasterState>();
 		private static ConditionalWeakTable<object, GarlicDriveAnim> sDriveAnims = new ConditionalWeakTable<object, GarlicDriveAnim>();
+		// 驱使是低频动作：仅在有进行中的换行动画时订阅 ZombieUpdated，最后一个动画结束立即退订，
+		// 避免无驱使时为每只僵尸每帧走强类型事件桥接（事件参数/所有权激活等只是为了让回调立即 return）。
+		private static int sDriveAnimCount;
+		private static bool sDriveUpdateSubscribed;
 		private static ConditionalWeakTable<object, SpeedRuntime> sSpeedRuntimes = new ConditionalWeakTable<object, SpeedRuntime>();
 		private static readonly Dictionary<object, int> sConfusionRefCounts = new Dictionary<object, int>(RefComparer.Instance);
 		private static readonly object sAuraGate = new object();
@@ -491,6 +495,7 @@ namespace MagicEdition.Gameplay
 				sStates = new ConditionalWeakTable<object, CasterState>();
 				sDriveAnims = new ConditionalWeakTable<object, GarlicDriveAnim>();
 				sSpeedRuntimes = new ConditionalWeakTable<object, SpeedRuntime>();
+				sDriveAnimCount = 0;
 			}
 			RegisterStatuses();
 			RegisterSpells();
@@ -505,7 +510,6 @@ namespace MagicEdition.Gameplay
 					using (ModContext.Activate(new ModOwner(OwnerId, "magic_edition", typeof(MagicFlagZombieContent).Assembly)))
 					{
 						ModLevelEventApi.ZombieDied += OnZombieDied;
-						ModLevelEventApi.ZombieUpdated += OnZombieUpdated;
 						ModZombieDamageApi.ZombieTakingDamage += OnZombieTakingDamage;
 						sCastInterceptor = SpellInterceptorPipeline.Register(SpellInterceptorStage.PreCast, OnPlantSpellPreCast, 0);
 					}
@@ -544,6 +548,8 @@ namespace MagicEdition.Gameplay
 				}
 			}
 			catch { }
+			sDriveUpdateSubscribed = false;
+			sDriveAnimCount = 0;
 			try { if (sCastInterceptor != null) sCastInterceptor.Dispose(); } catch { }
 			sCastInterceptor = null;
 			sHooksBound = false;
@@ -1633,11 +1639,39 @@ namespace MagicEdition.Gameplay
 				Set(sZYuckyToRow, zombie, targetRow);
 				Set(sZYuckySwitchRowsLate, zombie, false);
 				Set(sZVelX, zombie, 0f); // 静默原地停顿，不播放嫌弃脸/FOLEY_YUCK
-				sDriveAnims.Remove(zombie);
+				if (sDriveAnims.Remove(zombie) && sDriveAnimCount > 0) sDriveAnimCount--;
 				sDriveAnims.Add(zombie, new GarlicDriveAnim { Board = board, DesiredRow = targetRow, OriginalVelocityX = originalVel });
+				sDriveAnimCount++;
+				EnsureDriveUpdateSubscription();
 				return true;
 			}
 			catch (Exception ex) { SpellLogger.Warn("[flag-zombie] garlic drive start failed: " + ex.Message); return false; }
+		}
+
+		private static void EnsureDriveUpdateSubscription()
+		{
+			if (sDriveUpdateSubscribed) return;
+			try
+			{
+				using (ModContext.Activate(new ModOwner(OwnerId, "magic_edition", typeof(MagicFlagZombieContent).Assembly)))
+					ModLevelEventApi.ZombieUpdated += OnZombieUpdated;
+				sDriveUpdateSubscribed = true;
+			}
+			catch (Exception ex) { SpellLogger.Warn("[flag-zombie] drive update subscribe failed: " + ex.Message); }
+		}
+
+		private static void RemoveDriveAnim(object zombie)
+		{
+			if (!sDriveAnims.Remove(zombie)) return;
+			if (sDriveAnimCount > 0) sDriveAnimCount--;
+			if (sDriveAnimCount != 0 || !sDriveUpdateSubscribed) return;
+			try
+			{
+				using (ModContext.Activate(new ModOwner(OwnerId, "magic_edition", typeof(MagicFlagZombieContent).Assembly)))
+					ModLevelEventApi.ZombieUpdated -= OnZombieUpdated;
+				sDriveUpdateSubscribed = false;
+			}
+			catch (Exception ex) { SpellLogger.Warn("[flag-zombie] drive update unsubscribe failed: " + ex.Message); }
 		}
 
 		/// <summary>
@@ -1652,11 +1686,11 @@ namespace MagicEdition.Gameplay
 				if (zombie == null) return;
 				GarlicDriveAnim anim;
 				if (!sDriveAnims.TryGetValue(zombie, out anim) || anim == null) return;
-				if (IsDeadOrDying(zombie)) { sDriveAnims.Remove(zombie); return; }
+				if (IsDeadOrDying(zombie)) { RemoveDriveAnim(zombie); return; }
 				if (!Get(sZYuckyFace, zombie, false))
 				{
 					// 被其它原版逻辑/伤害强制清掉反应标志时安全中止，不留下零速度。
-					sDriveAnims.Remove(zombie);
+					RemoveDriveAnim(zombie);
 					if (Get(sZVelX, zombie, 0f) == 0f && anim.OriginalVelocityX != 0f) Set(sZVelX, zombie, anim.OriginalVelocityX);
 					return;
 				}
@@ -1669,7 +1703,7 @@ namespace MagicEdition.Gameplay
 				object board = anim.Board;
 				int current = Get(sZRow, zombie, -1);
 				int desired = anim.DesiredRow;
-				sDriveAnims.Remove(zombie);
+				RemoveDriveAnim(zombie);
 				Set(sZYuckyFace, zombie, false);
 				Set(sZYuckyFaceCounter, zombie, 0);
 				Set(sZYuckySwitchRowsLate, zombie, false);

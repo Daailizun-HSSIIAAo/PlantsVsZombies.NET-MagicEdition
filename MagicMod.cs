@@ -34,6 +34,7 @@ namespace MagicEdition
 			MagicRoadblockZombieContent.Initialize();
 			MagicFlagZombieContent.Initialize();
 			MagicBucketZombieContent.Initialize();
+			MagicPoleVaultZombieContent.Initialize();
 			MagicPointMultiplierContent.Initialize(!verify);
 			// 读取/初始化进度（真实存档位于 userdata；verify 使用临时隔离路径，不污染玩家）。
 			MagicProfileStore.Reload();
@@ -56,6 +57,7 @@ namespace MagicEdition
 				MagicRoadblockZombieContentSelfTest.Register();
 				MagicFlagZombieContentSelfTest.Register();
 				MagicBucketZombieContentSelfTest.Register();
+				MagicPoleVaultZombieContentSelfTest.Register();
 				MagicPointMultiplierSelfTest.Register();
 				MagicSelfTest.RegisterExternalSuite("fusion regression", MagicFusionRegressionTests.Run);
 				if (!MagicSelfTest.RunAndWrite(dir))
@@ -124,6 +126,7 @@ namespace MagicEdition
 			try { MagicRoadblockZombieContent.Shutdown(); } catch { }
 			try { MagicFlagZombieContent.Shutdown(); } catch { }
 			try { MagicBucketZombieContent.Shutdown(); } catch { }
+			try { MagicPoleVaultZombieContent.Shutdown(); } catch { }
 			SpellFusion.Shutdown();
 			ZombieSpellRollModule.Shutdown();
 			MagicUI.Shutdown();

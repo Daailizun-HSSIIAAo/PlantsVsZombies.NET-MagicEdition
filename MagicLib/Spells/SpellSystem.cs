@@ -156,11 +156,13 @@ namespace MagicEdition.Spells
 		{
 			if (theBoard == null) return null;
 			BoardRuntime rt;
+			// ConditionalWeakTable 的并发读取无需锁；只有首次创建棋盘运行时才同步。
+			if (sRuntimes.TryGetValue(theBoard, out rt)) return rt;
+			if (!theCreate) return null;
 			lock (sGate)
 			{
 				if (!sRuntimes.TryGetValue(theBoard, out rt))
 				{
-					if (!theCreate) return null;
 					rt = new BoardRuntime { BoardObject = theBoard };
 					sRuntimes.Add(theBoard, rt);
 				}
@@ -1043,7 +1045,21 @@ namespace MagicEdition.Spells
 			}
 			// 2) 活跃/吟唱/休眠法术快照推进
 			SpellCast[] snapshot;
-			lock (sGate) { snapshot = rt.Casts.Where(c => c != null && !c.Completed).ToArray(); rt.Visuals.RemoveAll(v => v == null || v.ExpiresAtTick <= theTick); rt.CodeVisuals.RemoveAll(v => v == null || v.EndsTick <= theTick); }
+			lock (sGate)
+			{
+				// 空载零分配快路径：手动统计存活条目，避免每 tick 为 LINQ 迭代器/空结果分配。
+				int liveCount = 0;
+				for (int ci = 0; ci < rt.Casts.Count; ci++) { SpellCast cc = rt.Casts[ci]; if (cc != null && !cc.Completed) liveCount++; }
+				if (liveCount == 0) snapshot = Array.Empty<SpellCast>();
+				else
+				{
+					snapshot = new SpellCast[liveCount];
+					int write = 0;
+					for (int ci = 0; ci < rt.Casts.Count; ci++) { SpellCast cc = rt.Casts[ci]; if (cc != null && !cc.Completed) snapshot[write++] = cc; }
+				}
+				if (rt.Visuals.Count != 0) rt.Visuals.RemoveAll(v => v == null || v.ExpiresAtTick <= theTick);
+				if (rt.CodeVisuals.Count != 0) rt.CodeVisuals.RemoveAll(v => v == null || v.EndsTick <= theTick);
+			}
 			for (int i = 0; i < snapshot.Length; i++)
 			{
 				SpellCast cast = snapshot[i];
