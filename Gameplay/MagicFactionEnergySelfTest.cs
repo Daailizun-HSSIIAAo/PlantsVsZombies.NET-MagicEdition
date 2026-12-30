@@ -63,7 +63,7 @@ namespace MagicEdition.Gameplay
 				MagicFactionEnergy.SetActiveBoard(board);
 				MagicFactionEnergy.ResetEnergy(board);
 				Dictionary<string, float> all = MagicFactionEnergy.GetAllEnergies(board);
-				string[] mustHave = { "earth", "water", "fire", "wind", "time", "space", "flesh", "plague", "undead", "holy_light", "arcane", "curse", "mind", "thunder", "physical" };
+				string[] mustHave = { "earth", "water", "fire", "wind", "time", "space", "flesh", "plague", "undead", "holy_light", "arcane", "curse", "mind", "thunder", "physical", "weather" };
 				bool autoRegOk = mustHave.All(s => all.ContainsKey(s) && all[s] == 0f) && all.ContainsKey("energy_test_extra_school") && all["energy_test_extra_school"] == 0f
 					&& !all.ContainsKey(SpellFusion.SchoolId) && Near(MagicFactionEnergy.GetEnergy(board, "never_seen_faction"), 0f) && MagicFactionEnergy.GetAllEnergies(board).ContainsKey("never_seen_faction");
 				MagicSelfTest.Check("FE01 faction energy auto-registers all schools (including newly registered custom school) at 0f, excludes comprehensive pool", autoRegOk);

@@ -5,7 +5,7 @@ PlantsVsZombies.NET 的数据驱动法术系统 MOD。仓库分为两部分：
 - **`MagicLib`（库，不含任何具体内容）**：法术定义/实例、四轴施法谱系、查询语言、效果图、
   释放预览、资源/属性公式、拦截器、元素反应、自动施法与对象绑定、图鉴与法术书 UI、
   跨关卡进度存档等通用 API。
-- **`MagicEdition`（改版核心，具体内容）**：注册 15 个派系及对应的卡槽按钮/默认法术图绘制，
+- **`MagicEdition`（改版核心，具体内容）**：内置注册 16 个派系（含独立天气派系）及对应的卡槽按钮/默认法术图绘制，
   提供 `spells.json` / `loc.json` 数据入口与 MOD 生命周期接线。**当前不内置任何示例法术**，
   由开发者自行加入；历史 18 个示例法术完整备份在 `Backup/ExampleSpells/`。
 
@@ -101,7 +101,7 @@ cd 'D:\PlantsVsZombies.NET\DotNETPvZ_DX_PC\bin\Release\net10.0-windows'
 
 ## 2. 派系与内容
 
-### 2.1 已注册的 15 个派系
+### 2.1 已注册的 16 个派系
 
 改版核心在 `Gameplay/MagicPresentation.cs` 的 `MagicSchools.RegisterAll()` 中注册下列
 派系（顺序即浏览页默认展示顺序），名称/简介/字形可在 `loc.json` 中覆盖；新增派系只需
@@ -113,6 +113,7 @@ cd 'D:\PlantsVsZombies.NET\DotNETPvZ_DX_PC\bin\Release\net10.0-windows'
 | 时空 | `time` / `space` | 时间 / 空间 |
 | 独立派系 | `flesh` / `plague` / `undead` / `holy_light` | 血肉派系 / 疫病派系 / 亡灵派系 / 圣光派系 |
 | 独立派系 | `arcane` / `curse` / `mind` / `thunder` / `physical` | 奥术派系 / 诅咒派系 / 心灵派系 / 雷霆派系 / 物理派系 |
+| 天象 | `weather` | 天气派系（酸雨/血雾/阴云等天候法术；酸雨归属此派系） |
 
 **核心 `spells.json` 当前 `spells: []`，不注册任何示例法术**；旧的 18 个示例法术、
 自定义植物/格位物品/金币与对应源码均完整备份于 `Backup/ExampleSpells/`，需要时可按
@@ -153,7 +154,7 @@ cd 'D:\PlantsVsZombies.NET\DotNETPvZ_DX_PC\bin\Release\net10.0-windows'
 ├─ art/images/                 可选自绘贴图（选卡入口按钮背景等）
 ├─ MagicMod.cs                 入口、卸载清理、MOD 事件接线（Board 存档/读档、Profile 生命周期）
 ├─ Gameplay/                   【改版核心】具体内容
-│  └─ MagicPresentation.cs     15 个派系定义、卡槽按钮与默认法术图绘制
+│  └─ MagicPresentation.cs     16 个内置派系定义（含天气派系）、卡槽按钮与默认法术图绘制
 ├─ Backup/ExampleSpells/       历史 18 个示例法术与相关源码备份（不参与编译）
 ├─ MagicLib/                   【通用库】不含任何具体派系或法术内容
 │  ├─ MagicLib.csproj          库工程（嵌入自检夹具资源）
@@ -395,7 +396,7 @@ new EmberSpell().Register();
 - 抽象 `Spell` 的可选生命周期钩子：`OnChargeStart / OnChannelTick / CanInterrupt /
   OnTick / OnFire / OnExpire / OnInterrupt / OnRemove`。
 - 自定义派系继承 `SpellSchool` 并 `.Register()`；`SpellSchoolRegistry` 存实例。
-  改版核心已注册 15 个派系（见 2.1），由 `MagicSchools` 实现；`MagicLib` 自身不注册
+  改版核心内置注册 16 个派系（见 2.1），由 `MagicSchools` 实现；`MagicLib` 自身不注册
   任何具体派系。
 - 解锁条件用 `MagicUnlockConditions`（`Always / KillZombies / ClearLevel / Wins / CastCount /
   All / Any / 自定义谓词`）；自定义状态走 `ModStatusRegistry`；反应走 `ReactionRegistry`；

@@ -7,7 +7,7 @@ using Sexy;
 namespace MagicEdition.Gameplay
 {
 	/// <summary>
-	/// 改版核心（具体内容）：注册本改版使用的 15 个派系及其卡槽按钮/默认法术图绘制。
+	/// 改版核心（具体内容）：注册本改版内置的 16 个派系（含天气派系）及其卡槽按钮/默认法术图绘制。
 	/// 库（MagicLib.dll）不包含任何派系或法术具体内容；新增派系只需在此处追加定义。
 	/// </summary>
 	public static class MagicSchools
@@ -51,7 +51,8 @@ namespace MagicEdition.Gameplay
 			new FactionDef { Id = "curse",       Name = "诅咒派系", Glyph = "咒", Description = "咒印、削弱与反制的派系。",                     AccentR = 230, AccentG = 128, AccentB = 196, DarkR = 94,  DarkG = 36,  DarkB = 74 },
 			new FactionDef { Id = "mind",        Name = "心灵派系", Glyph = "心", Description = "催眠、感知与精神干涉的派系。",                 AccentR = 214, AccentG = 156, AccentB = 242, DarkR = 82,  DarkG = 44,  DarkB = 108 },
 			new FactionDef { Id = "thunder",     Name = "雷霆派系", Glyph = "雷", Description = "连锁闪电与雷霆冲击的派系。",                   AccentR = 255, AccentG = 236, AccentB = 112, DarkR = 98,  DarkG = 86,  DarkB = 28 },
-			new FactionDef { Id = "physical",    Name = "物理派系", Glyph = "物", Description = "投射、钝击与纯粹物理威力的派系。",             AccentR = 206, AccentG = 196, AccentB = 176, DarkR = 78,  DarkG = 74,  DarkB = 68 }
+			new FactionDef { Id = "physical",    Name = "物理派系", Glyph = "物", Description = "投射、钝击与纯粹物理威力的派系。",             AccentR = 206, AccentG = 196, AccentB = 176, DarkR = 78,  DarkG = 74,  DarkB = 68 },
+			new FactionDef { Id = "weather",     Name = "天气派系", Glyph = "天", Group = "天象", Description = "酸雨、血雾、阴云与天候异象的派系。", AccentR = 150, AccentG = 220, AccentB = 206, DarkR = 38,  DarkG = 76,  DarkB = 84 }
 		};
 
 		public static void RegisterAll()
@@ -109,6 +110,16 @@ namespace MagicEdition.Gameplay
 				case "time":
 					ModDrawApi.DrawLine(cx, cy, cx, cy - s, 2, accent);
 					ModDrawApi.DrawLine(cx, cy, cx + s * 3 / 4, cy + s / 3, 2, accent);
+					break;
+				case "weather":
+					// 云团 + 酸雨雨丝
+					ModDrawApi.DrawLine(cx - s, cy - s / 4, cx + s, cy - s / 4, 2, accent);
+					ModDrawApi.DrawLine(cx - s * 3 / 4, cy - s * 2 / 3, cx + s * 2 / 3, cy - s * 2 / 3, 2, accent);
+					ModDrawApi.DrawLine(cx - s, cy - s / 4, cx - s * 3 / 4, cy - s * 2 / 3, 2, accent);
+					ModDrawApi.DrawLine(cx + s * 2 / 3, cy - s * 2 / 3, cx + s, cy - s / 4, 2, accent);
+					ModDrawApi.DrawLine(cx - s * 2 / 3, cy + s / 6, cx - s * 3 / 4, cy + s * 2 / 3, 2, accent);
+					ModDrawApi.DrawLine(cx, cy + s / 6, cx - s / 12, cy + s * 2 / 3, 2, accent);
+					ModDrawApi.DrawLine(cx + s * 2 / 3, cy + s / 6, cx + s * 7 / 12, cy + s * 2 / 3, 2, accent);
 					break;
 				case "holy_light":
 					for (int i = 0; i < 8; i++)

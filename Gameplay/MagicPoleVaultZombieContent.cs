@@ -79,6 +79,20 @@ namespace MagicEdition.Gameplay
 		private static readonly FieldInfo sPlantHealth = sPlantT != null ? sPlantT.GetField("mPlantHealth", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic) : null;
 		private static readonly FieldInfo sPlantMaxHealth = sPlantT != null ? sPlantT.GetField("mPlantMaxHealth", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic) : null;
 		private static readonly FieldInfo sPlantDead = sPlantT != null ? sPlantT.GetField("mDead", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic) : null;
+		private static readonly FieldInfo sPosY = ZField("mPosY");
+		private static readonly Type sLawnAppT = typeof(ModZombieContext).Assembly.GetType("Lawn.LawnApp");
+		private static readonly Type sReanimationT = typeof(ModZombieContext).Assembly.GetType("Sexy.TodLib.Reanimation");
+		private static readonly Type sReanimationTypeT = typeof(ModZombieContext).Assembly.GetType("Sexy.TodLib.ReanimationType");
+		private static readonly object sJalapenoFire = sReanimationTypeT != null ? Enum.Parse(sReanimationTypeT, "REANIM_JALAPENO_FIRE", false) : null;
+		private static readonly MethodInfo sAddReanimation = sLawnAppT != null && sReanimationTypeT != null
+			? sLawnAppT.GetMethod("AddReanimation", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, new[] { typeof(float), typeof(float), typeof(int), sReanimationTypeT }, null) : null;
+		private static readonly MethodInfo sReanimSetFrames = sReanimationT != null ? sReanimationT.GetMethod("SetFramesForLayer", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, new[] { typeof(string) }, null) : null;
+		private static readonly MethodInfo sReanimOverrideScale = sReanimationT != null ? sReanimationT.GetMethod("OverrideScale", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, new[] { typeof(float), typeof(float) }, null) : null;
+		private static readonly MethodInfo sBoardGetPosYForRow = sBoardT != null ? sBoardT.GetMethod("GetPosYBasedOnRow", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, new[] { typeof(float), typeof(int) }, null) : null;
+		private static readonly FieldInfo sReanimAnimTime = sReanimationT != null ? sReanimationT.GetField("mAnimTime", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic) : null;
+		private static readonly FieldInfo sReanimAnimRate = sReanimationT != null ? sReanimationT.GetField("mAnimRate", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic) : null;
+		private static readonly FieldInfo sReanimLoopType = sReanimationT != null ? sReanimationT.GetField("mLoopType", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic) : null;
+		private static readonly object sPlayOnceFullLast = Enum.Parse(typeof(ReanimLoopType), "REANIM_PLAY_ONCE_FULL_LAST_FRAME");
 
 		private static int sElite1Arch, sElite2Arch, sElite3Arch;
 		private static IDisposable sTickHook;
@@ -296,19 +310,86 @@ namespace MagicEdition.Gameplay
 			foreach (object plant in targets) { if (PlantAlive(plant)) ModPlantDamageApi.Damage(plant, SprayDamage, ModPlantDamageKind.Special, z); }
 			PlaySprayFx(board, z);
 		}
-		private static void PlaySprayFx(object board, object z)
+		internal static void PlaySprayFx(object board, object z)
 		{
 			try
 			{
 				int row = GetI(z, sRow, -1); if (row < 0) return;
-				MethodInfo fw = sBoardT.GetMethod("DoFwoosh", BindingFlags.Instance | BindingFlags.Public);
-				if (fw != null) fw.Invoke(board, new object[] { row });
 				object app = GetZ(board, sBoardT.GetField("mApp", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic));
 				if (app != null)
 				{
+					// 不再调用 Board.DoFwoosh(整行12组火爆辣椒火柱)：改为在僵尸嘴部至喷射目标之间，用原版 REANIM_JALAPENO_FIRE
+					// 火苗帧图（IMAGE_REANIM_FIRE1..8）生成一束短距离、由小到大的定向喷火。火苗自身一次性播放完自动回收。
+					SpawnLocalizedSprayFire(board, z, app, row);
 					MethodInfo foley = app.GetType().GetMethod("PlayFoley", BindingFlags.Instance | BindingFlags.Public);
 					Type ft = typeof(ModZombieContext).Assembly.GetType("Lawn.FoleyType");
 					if (foley != null && ft != null) foley.Invoke(app, new[] { Enum.Parse(ft, "FOLEY_JALAPENO_IGNITE") });
+				}
+			}
+			catch { }
+		}
+
+		private static float Lerp(float a, float b, float t) { return a + (b - a) * t; }
+
+		/// <summary>
+		/// 火爆辣椒同款火苗（REANIM_JALAPENO_FIRE / IMAGE_REANIM_FIRE1..8）局部喷射：
+		/// 从施法僵尸嘴前发源，只覆盖前方最多2格内的喷射目标，近口小而窄、远端大而散并落回地面，形成锥形火舌。
+		/// 每组复用原版 anim_flame 逐帧动画、不同缩放/镜像/相位，REANIM_PLAY_ONCE_FULL_LAST_FRAME 播放结束自动死亡，不占整行且无需额外清理表。
+		/// </summary>
+		private static void SpawnLocalizedSprayFire(object board, object z, object app, int row)
+		{
+			try
+			{
+				if (board == null || z == null || app == null || sAddReanimation == null || sJalapenoFire == null || sReanimSetFrames == null) return;
+				float cw = CellWidth(board, row);
+				float zx = GetF(z, sPosX, 0f);
+				float mouthX = zx - 16f, mouthY = GetF(z, sPosY, 0f) - 30f;
+				float sx, sy, sw, sh;
+				if (ModVisualBoundsApi.TryGetEntityBounds(board, z, out sx, out sy, out sw, out sh))
+				{
+					// 视觉包围盒是逻辑虚拟屏坐标，原版 AddReanimation 使用设计像素坐标，转换后再取偏向左侧的口部位置。
+					mouthX = ModNativeWorldApi.ScreenToDesignX(board, sx + sw * 0.16f);
+					mouthY = ModNativeWorldApi.ScreenToDesignY(board, sy + sh * 0.38f);
+				}
+				// 依据实际可喷到的植物决定射程终点；没有目标时回退到前方2格，绝不延伸到整行。
+				float targetLeft = zx - SprayRangeCells * cw;
+				try
+				{
+					foreach (ModPlantView view in ModSceneApi.GetPlants(board, false))
+					{
+						object plant = view.Plant;
+						if (plant == null || !PlantAlive(plant) || PlantRow(plant) != row) continue;
+						int col = PlantCol(plant); if (col < 0) continue;
+						float left = CellLeft(board, col, row), right = left + cw;
+						if (right <= zx + 12f && zx - right <= SprayRangeCells * cw + 0.5f) targetLeft = Math.Min(targetLeft, left);
+					}
+				}
+				catch { }
+				float targetX = targetLeft + cw * 0.10f;
+				float minTravel = cw * 0.45f, maxTravel = SprayRangeCells * cw + cw * 0.30f;
+				if (mouthX - targetX < minTravel) targetX = mouthX - minTravel;
+				if (mouthX - targetX > maxTravel) targetX = mouthX - maxTravel;
+				float rowBaseY = mouthY + 28f;
+				try { if (sBoardGetPosYForRow != null) rowBaseY = Convert.ToSingle(sBoardGetPosYForRow.Invoke(board, new object[] { mouthX, row }), CultureInfo.InvariantCulture) - 10f; } catch { }
+				int renderOrder = 307000 + row * 10000 + 1; // Board.MakeRenderOrder(RENDER_LAYER_PARTICLE,row,1)
+				const int copies = 5;
+				for (int i = 0; i < copies; i++)
+				{
+					float t = copies <= 1 ? 1f : i / (float)(copies - 1);
+					// 锥形：靠近嘴部的小火舌贴着嘴，越飞向目标越大并稍向上下张开；落点回到植物根部高度。
+					float x = Lerp(mouthX - cw * 0.06f, targetX, t);
+					float lane = (i == 0 || i == 3) ? 1f : ((i == 1 || i == 4) ? -1f : 0.25f);
+					float y = Lerp(mouthY, rowBaseY, t) + lane * (4f + 15f * t);
+					float size = 0.50f + 0.43f * t;
+					float mirror = (i & 1) == 0 ? 1f : -1f;
+					float rate = 12.5f + (i % 3) * 1.2f;
+					object reanim = sAddReanimation.Invoke(app, new object[] { x, y, renderOrder + (i % 2), sJalapenoFire });
+					if (reanim == null) continue;
+					try { sReanimSetFrames.Invoke(reanim, new object[] { "anim_flame" }); } catch { }
+					if (sReanimLoopType != null) sReanimLoopType.SetValue(reanim, sPlayOnceFullLast);
+					if (sReanimAnimRate != null) sReanimAnimRate.SetValue(reanim, rate);
+					if (sReanimAnimTime != null) sReanimAnimTime.SetValue(reanim, 0.03f * (copies - 1 - i));
+					if (sReanimOverrideScale != null) sReanimOverrideScale.Invoke(reanim, new object[] { size * mirror, size * (0.92f + 0.05f * (i % 2)) });
 				}
 			}
 			catch { }

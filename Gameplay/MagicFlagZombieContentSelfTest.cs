@@ -125,6 +125,12 @@ namespace MagicEdition.Gameplay
 			}
 			bool powerOk = mi != null && ba != null && Near(mi.Power, mindPower) && Near(ba.Power, bloodAcidPower) && Near(mindPower, 6.75f) && Near(bloodAcidPower, 2.7f);
 			MagicSelfTest.Check("FZ03 nine passive zombie spells registered with design powers/weights (base 1.5/1.5/1.5/1.2/1.5/2/4, weight1); fusion products weight1, comprehensive, Power auto-inferred [" + fz03Diag + "]", basesOk && productsOk && powerOk);
+			SpellSchool weatherSchool = SpellSchoolRegistry.Get("weather");
+			bool weatherFactionOk = ac != null && string.Equals(ac.SchoolId, "weather", StringComparison.OrdinalIgnoreCase)
+				&& weatherSchool != null && weatherSchool.OwnerId == MagicFlagZombieContent.OwnerId && weatherSchool.Name == "天气派系"
+				&& weatherSchool.Glyph == "天" && weatherSchool.Group == "天象" && weatherSchool.Accent.mGreen > weatherSchool.AccentDark.mGreen
+				&& weatherSchool.Description.IndexOf("酸雨", StringComparison.Ordinal) >= 0;
+			MagicSelfTest.Check("FZ03b built-in weather faction registered (id=weather, name=天气派系, glyph=天, group=天象); acid rain uses weather school instead of water", weatherFactionOk);
 
 			// ---- FZ04 两条合成配方 ----
 			step = "FZ04-recipes";

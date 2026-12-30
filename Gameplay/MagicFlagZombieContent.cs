@@ -745,8 +745,8 @@ namespace MagicEdition.Gameplay
 			drum.Power = 1.5f;
 			MagicSpellCatalog.Register(drum);
 
-			// 设计稿派系“天气/weather”：现有内置派系无 weather，映射到已注册的 water（酸雨/降水）。
-			SpellDefinition acid = NewPassiveSpell(SpellAcidRain, "酸雨", SpellSchoolKind.Nature, "water", CastAcidRain);
+			// 设计稿派系“天气/weather”：MagicSchools 内置注册独立天气派系（不再借用 water）。
+			SpellDefinition acid = NewPassiveSpell(SpellAcidRain, "酸雨", SpellSchoolKind.Nature, "weather", CastAcidRain);
 			acid.Power = 1.2f;
 			MagicSpellCatalog.Register(acid);
 
