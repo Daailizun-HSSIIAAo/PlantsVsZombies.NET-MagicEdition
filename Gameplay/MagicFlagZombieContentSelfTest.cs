@@ -33,6 +33,27 @@ namespace MagicEdition.Gameplay
 			if (f != null) f.SetValue(plant, Enum.ToObject(f.FieldType, (int)seed));
 		}
 
+		private static void SetZombieHealth(object zombie, int hp)
+		{
+			if (zombie == null) return;
+			FieldInfo f = zombie.GetType().GetField("mBodyHealth", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+			if (f != null) f.SetValue(zombie, hp);
+		}
+
+		private static int GetZombieHealth(object zombie)
+		{
+			if (zombie == null) return 0;
+			FieldInfo f = zombie.GetType().GetField("mBodyHealth", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+			return f != null && f.GetValue(zombie) is int ? (int)f.GetValue(zombie) : 0;
+		}
+
+		/// <summary>用真实施法上下文直接执行一次血雾效果，配合 SpellSystem.Tick 控制每秒节拍。</summary>
+		private static void CastBloodMistForTest(object board, object caster, int tick)
+		{
+			SpellSystem.Tick(board, tick);
+			MagicFlagZombieContent.CastBloodMistForTest(board, caster);
+		}
+
 		private static ModZombieBehaviour VanillaBehaviourFor(int zombieType)
 		{
 			try
@@ -263,6 +284,60 @@ namespace MagicEdition.Gameplay
 			bool ruleOk = vanillaRule != null && vanillaRule.Spells != null && vanillaRule.Spells.Count == 3;
 			bool fz10 = noSeedBankSafe && ruleOk;
 			MagicSelfTest.Check("FZ10 jalapeno cooldown query degrades safely without seed bank; vanilla flag effective roll rule resolves to exactly 3 candidate entries (混乱/驱使/鼓动)", fz10);
+
+			// ---- FZ11 血雾计费公式：通常0.5%/s；15%当前血超过损失血时按实际可恢复比例缩放；满血0 ----
+			step = "FZ11-blood-cost-formula";
+			double cost800 = MagicFlagZombieContent.GetBloodMistHealCostPercent(800, 1000);
+			double cost950 = MagicFlagZombieContent.GetBloodMistHealCostPercent(950, 1000);
+			double cost990 = MagicFlagZombieContent.GetBloodMistHealCostPercent(990, 1000);
+			double costFull = MagicFlagZombieContent.GetBloodMistHealCostPercent(1000, 1000);
+			bool fz11 = Math.Abs(cost800 - 0.5) < 1e-6
+				&& Math.Abs(cost950 - (0.5 * 50.0 / (950.0 * 0.15))) < 1e-6
+				&& Math.Abs(cost990 - (0.5 * 10.0 / (990.0 * 0.15))) < 1e-6
+				&& Math.Abs(costFull) < 1e-12;
+			MagicSelfTest.Check("FZ11 blood mist per-zombie cost percent: 800/1000 -> 0.5%; overheal 950/1000 -> 0.5*(50)/(950*15%)=0.17544%, 990/1000 -> 0.03367%; full health -> 0 [800=" + cost800.ToString("F6") + " 950=" + cost950.ToString("F6") + " 990=" + cost990.ToString("F6") + " full=" + costFull.ToString("F6") + "]", fz11);
+
+			// ---- FZ12 血雾实际结算：首秒治疗并扣0.5%/只；次秒续扣；再次治疗遇过量恢复按比例折扣；满血与别行不扣 ----
+			step = "FZ12-blood-cost-live";
+			object b11 = MagicSelfTest.NewBoard(0);
+			object bloodCaster = MagicSelfTest.AddZombie(b11, 3000, 1, 600f, 200f, 9701);
+			object healTarget = MagicSelfTest.AddZombie(b11, 1000, 1, 660f, 200f, 9702);
+			object fullTarget = MagicSelfTest.AddZombie(b11, 1000, 1, 700f, 200f, 9703);
+			object otherRow11 = MagicSelfTest.AddZombie(b11, 1000, 2, 660f, 300f, 9704);
+			SetZombieHealth(healTarget, 800);
+			SetZombieHealth(otherRow11, 500);
+			CastBloodMistForTest(b11, bloodCaster, 0);
+			int c0 = GetZombieHealth(bloodCaster), t0 = GetZombieHealth(healTarget);
+			bool fz12a = c0 == 2985 && t0 == 920 && GetZombieHealth(fullTarget) == 1000 && GetZombieHealth(otherRow11) == 500;
+			CastBloodMistForTest(b11, bloodCaster, 100);
+			int c1 = GetZombieHealth(bloodCaster), h1 = GetZombieHealth(healTarget);
+			bool fz12b = c1 == 2971 && h1 == 920;
+			CastBloodMistForTest(b11, bloodCaster, 200);
+			int c2 = GetZombieHealth(bloodCaster), t2 = GetZombieHealth(healTarget);
+			bool fz12c = c2 == 2963 && t2 == 1000;
+			CastBloodMistForTest(b11, bloodCaster, 300);
+			int c3 = GetZombieHealth(bloodCaster);
+			bool fz12d = c3 == 2963; // 目标已满血：续扣秒不收费
+			MagicSelfTest.Check("FZ12 blood mist live cost: t0 heal 800->920, caster 3000->2985 (one healed target, full/other row excluded); t100 carry cost 2985->2971; t200 over-heal 920->1000 cost=floor(2971*0.5*80/(920*15%)/100)=8 ->2963; t300 full target no cost [c=" + c0 + "/" + c1 + "/" + c2 + "/" + c3 + " target=" + t0 + "/" + h1 + "/" + t2 + "]", fz12a && fz12b && fz12c && fz12d);
+
+			// ---- FZ13 多只被治疗：费用累加；无实际治疗（全员满血）不产生消耗 ----
+			step = "FZ13-blood-cost-multi";
+			object b12 = MagicSelfTest.NewBoard(0);
+			object multiCaster = MagicSelfTest.AddZombie(b12, 3000, 1, 600f, 200f, 9711);
+			object lowTarget = MagicSelfTest.AddZombie(b12, 1000, 1, 660f, 200f, 9712);
+			object highTarget = MagicSelfTest.AddZombie(b12, 1000, 1, 700f, 200f, 9713);
+			SetZombieHealth(lowTarget, 500);
+			SetZombieHealth(highTarget, 900);
+			CastBloodMistForTest(b12, multiCaster, 0);
+			int multiCasterHp = GetZombieHealth(multiCaster);
+			bool fz13a = multiCasterHp == 2974 && GetZombieHealth(lowTarget) == 575 && GetZombieHealth(highTarget) == 1000;
+			object b13 = MagicSelfTest.NewBoard(0);
+			object fullCaster = MagicSelfTest.AddZombie(b13, 3000, 1, 600f, 200f, 9721);
+			object onlyFull = MagicSelfTest.AddZombie(b13, 1000, 1, 660f, 200f, 9722);
+			CastBloodMistForTest(b13, fullCaster, 0);
+			CastBloodMistForTest(b13, fullCaster, 100);
+			bool fz13b = GetZombieHealth(fullCaster) == 3000 && GetZombieHealth(onlyFull) == 1000;
+			MagicSelfTest.Check("FZ13 blood mist multi-target: heal 500->575 (0.5%) + 900->1000 (overheal rate 0.37037%) => caster 3000->2974; full-health-only row heals nobody and costs nothing [multiCaster=" + multiCasterHp + " low=" + GetZombieHealth(lowTarget) + " high=" + GetZombieHealth(highTarget) + " fullCaster=" + GetZombieHealth(fullCaster) + "]", fz13a && fz13b);
 			}
 			catch (Exception ex)
 			{

@@ -105,7 +105,7 @@ namespace MagicEdition.Gameplay
 		public const int BloodMistIntervalTicks = 100;
 		public const int BloodMistHealEveryCasts = 2; // 每 2 次 100tick 施法即 200ticks 治疗一次
 		public const float BloodMistHealFraction = 0.15f;
-		public const float BloodMistSelfDamageFraction = 0.05f;
+		public const float BloodMistCostPercentPerSecond = 0.5f; // 每只实际被治疗的僵尸，每秒消耗施法者当前血量的 0.5%
 		public const int BloodMistHealStatusDurationTicks = 320;
 		public const int BloodSourceContributionTicks = 260;
 
@@ -393,6 +393,8 @@ namespace MagicEdition.Gameplay
 			public int EntityId = -1;
 			public int BloodMistCasts;
 			public int BloodAcidCasts;
+			public int BloodMistHealCostExpireTick = -1;
+			public readonly Dictionary<object, double> BloodMistHealCostRates = new Dictionary<object, double>(RefComparer.Instance);
 			public int MindCastIndex; // 0..4；0 的这次施法为掷骰选择轮
 			public int MindMode; // 0=无，1=效果1（高频驱使）持续到下次选择
 			public int MindModeExpireTick;
@@ -409,6 +411,7 @@ namespace MagicEdition.Gameplay
 			{
 				Board = board; EntityId = entityId;
 				BloodMistCasts = 0; BloodAcidCasts = 0;
+				BloodMistHealCostExpireTick = -1; BloodMistHealCostRates.Clear();
 				MindCastIndex = 0; MindMode = 0; MindModeExpireTick = 0; MindEffect2ReadyTick = 0;
 				MindFxMode = 0; MindFxStartTick = 0; MindFxExpireTick = 0; MindCharmFxTick = -100000; MindCharmTarget = null;
 				DriveFxTick = -100000;
@@ -1852,24 +1855,74 @@ namespace MagicEdition.Gameplay
 			RefreshAcidRainTargets(board, caster);
 		}
 
-		/// <summary>血雾自身代价：每 100ticks（每次施法回调）扣当前生命 5%，向下取整至少 1，可致死；统一伤害 API + StatusEffect 标记。</summary>
-		private static void ApplyBloodMistSelfDecay(object caster)
+		/// <summary>
+		/// 每只实际被血雾治疗的僵尸每秒让施法者付出的当前生命百分比：
+		/// 通常为 0.5%；若该僵尸恢复的 15% 当前血量大于其损失血量，则按实际可恢复比例缩放为
+		/// 0.5 * (maxhp - nowhp) / (hp * 15%)。满血目标返回 0。
+		/// </summary>
+		internal static double GetBloodMistHealCostPercent(int hp, int maxHp)
 		{
-			if (caster == null) return;
+			if (hp <= 0 || maxHp <= hp) return 0.0;
+			double missing = maxHp - hp;
+			double intended = hp * (double)BloodMistHealFraction;
+			if (intended > missing) return BloodMistCostPercentPerSecond * missing / intended;
+			return BloodMistCostPercentPerSecond;
+		}
+
+		/// <summary>血雾消耗结算：按当前生命百分比对施法者造成 StatusEffect 伤害；向下取整至少 1，不超过当前生命，可致死。</summary>
+		private static void ApplyBloodMistCost(object caster, double totalCostPercent)
+		{
+			if (caster == null || totalCostPercent <= 0.0) return;
 			int hp = GetHealth(caster);
 			if (hp <= 0) return;
-			int amount = (int)Math.Floor(hp * (double)BloodMistSelfDamageFraction);
+			int amount = (int)Math.Floor(hp * totalCostPercent / 100.0);
 			if (amount < 1) amount = 1;
 			if (amount > hp) amount = hp;
 			try { ModZombieDamageApi.Damage(caster, amount, ModZombieDamageKind.StatusEffect, BloodDecaySourceTag, 0U); }
-			catch (Exception ex) { SpellLogger.Warn("[flag-zombie] blood mist self decay failed: " + ex.Message); }
+			catch (Exception ex) { SpellLogger.Warn("[flag-zombie] blood mist cost failed: " + ex.Message); }
+		}
+
+		/// <summary>
+		/// 血雾每秒结算：治疗秒（每 2 次施法=200ticks）实际治疗同行其他僵尸并记录每只的每秒消耗比例；
+		/// 非治疗秒对上一治疗秒内仍存活、仍在同行、仍可受疗且未满血的目标续扣一次，从而实现每只被治疗僵尸 0.5%/s。
+		/// 满血目标不算被治疗，不产生消耗；治疗标记仍按原逻辑刷新。
+		/// </summary>
+		private static void RunBloodMistSecond(object board, object caster, CasterState st, bool healTick)
+		{
+			int now = SpellSystem.GetCurrentTick(board);
+			double totalCostPercent = 0.0;
+			int row = Get(sZRow, caster, -1);
+			if (healTick)
+			{
+				st.BloodMistHealCostRates.Clear();
+				st.BloodMistHealCostExpireTick = now + BloodMistIntervalTicks * BloodMistHealEveryCasts;
+				RefreshBloodMistRow(board, caster, true, st.BloodMistHealCostRates);
+				foreach (double rate in st.BloodMistHealCostRates.Values) totalCostPercent += rate;
+			}
+			else
+			{
+				RefreshBloodMistRow(board, caster, false, null);
+				if (row >= 0 && now < st.BloodMistHealCostExpireTick)
+				{
+					foreach (KeyValuePair<object, double> entry in st.BloodMistHealCostRates)
+					{
+						object target = entry.Key;
+						if (target == null || ReferenceEquals(target, caster) || !IsLivingZombie(target)) continue;
+						if (Get(sZRow, target, -1) != row) continue;
+						if (!CanReceiveBenefit(target) || !ModStatusRegistry.HasStatus(target, BloodMistHealStatusId)) continue;
+						int hp = GetHealth(target), max = GetMaxHealth(target);
+						if (hp > 0 && hp < max) totalCostPercent += entry.Value; // 满血不算
+					}
+				}
+			}
+			if (totalCostPercent > 0.0) ApplyBloodMistCost(caster, totalCostPercent);
 		}
 
 		/// <summary>
 		/// 血雾对施法者所在行的其他存活僵尸：每次刷新治疗标记；healTick=true（每 2 次=200ticks）恢复其当前生命 15%（四舍五入至少1，不超过上限）。
 		/// 对自身无效；带圣光侵蚀/绝罚等禁疗/禁增益标记的目标跳过。
 		/// </summary>
-		private static void RefreshBloodMistRow(object board, object caster, bool healTick)
+		private static void RefreshBloodMistRow(object board, object caster, bool healTick, Dictionary<object, double> healedCostRates)
 		{
 			int row = Get(sZRow, caster, -1);
 			if (row < 0) return;
@@ -1890,7 +1943,11 @@ namespace MagicEdition.Gameplay
 						int amount = (int)Math.Round(hp * (double)BloodMistHealFraction, MidpointRounding.AwayFromZero);
 						if (amount < 1) amount = 1;
 						if (amount > max - hp) amount = max - hp;
-						if (amount > 0) views[i].Heal(amount);
+						if (amount > 0)
+						{
+							int applied = views[i].Heal(amount);
+							if (applied > 0 && healedCostRates != null) healedCostRates[raw] = GetBloodMistHealCostPercent(hp, max);
+						}
 					}
 				}
 				try { ModStatusRegistry.ApplyStatus(raw, BloodMistHealStatusId, BloodMistHealStatusDurationTicks, 1, caster); } catch { }
@@ -1906,10 +1963,27 @@ namespace MagicEdition.Gameplay
 			CasterState st = GetCasterState(caster, board);
 			bool healTick = (st.BloodMistCasts % BloodMistHealEveryCasts) == 0;
 			st.BloodMistCasts = st.BloodMistCasts == int.MaxValue ? 0 : st.BloodMistCasts + 1;
-			ApplyBloodMistSelfDecay(caster);
-			if (IsDeadOrDying(caster) || GetHealth(caster) <= 0) return; // 自伤致死后光环停止，本 tick 不再治疗
 			MarkAuraSource(board, caster, now, 0, now + BloodSourceContributionTicks, 0);
-			RefreshBloodMistRow(board, caster, healTick);
+			RunBloodMistSecond(board, caster, st, healTick);
+		}
+
+		/// <summary>自检/真机探针入口：用真实施法上下文对指定施法者执行一次血雾（不经过随机抽取/自动施法绑定）。</summary>
+		internal static bool CastBloodMistForTest(object board, object caster)
+		{
+			if (board == null || caster == null) return false;
+			SpellTarget casterTarget = default(SpellTarget);
+			foreach (ModZombieView view in ModSceneApi.GetZombies(board, false))
+			{
+				if (ReferenceEquals(view.Zombie, caster)) { casterTarget = SpellTarget.FromZombie(view); break; }
+			}
+			if (!casterTarget.IsValid) return false;
+			SpellCast cast = new SpellCast
+			{
+				BoardObject = board, Definition = MagicSpellCatalog.Get(SpellBloodMist),
+				Casters = new List<SpellCaster> { new EntityCaster { Target = casterTarget } }
+			};
+			CastBloodMist(new SpellContext { Board = new SpellBoard(board), Cast = cast });
+			return true;
 		}
 
 		private static void CastBloodAcidRain(SpellContext ctx)
@@ -1921,12 +1995,10 @@ namespace MagicEdition.Gameplay
 			CasterState st = GetCasterState(caster, board);
 			bool healTick = (st.BloodAcidCasts % BloodMistHealEveryCasts) == 0;
 			st.BloodAcidCasts = st.BloodAcidCasts == int.MaxValue ? 0 : st.BloodAcidCasts + 1;
-			ApplyBloodMistSelfDecay(caster);
-			if (IsDeadOrDying(caster) || GetHealth(caster) <= 0) return;
 			int bloodAcidExpire = now + BloodAcidSourceContributionTicks;
 			MarkAuraSource(board, caster, now, bloodAcidExpire, bloodAcidExpire, 0, bloodAcidExpire);
 			RefreshAcidRainTargets(board, caster, false); // 血酸雨：酸雨仅作用于所有植物；僵尸不受酸化，只吃血雾治疗
-			RefreshBloodMistRow(board, caster, healTick); // 血雾部分：同行其他僵尸治疗（自身除外）
+			RunBloodMistSecond(board, caster, st, healTick); // 血雾部分：同行其他僵尸治疗与按实际治疗量计费
 		}
 
 		// ===================== 圣盾 / 绝罚 / 心灵操纵 =====================
