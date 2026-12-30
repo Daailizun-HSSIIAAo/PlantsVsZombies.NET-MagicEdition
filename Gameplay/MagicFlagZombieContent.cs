@@ -484,6 +484,20 @@ namespace MagicEdition.Gameplay
 		private static int sElite2ArchetypeId = -1;
 		private static IDisposable sCastInterceptor;
 
+		// 酸雨/血酸雨循环雨声：复用原版 FOLEY_RAIN（SOUND_RAIN 原始采样，非雷声）；仅由本内容持有一份实例并在天气结束时释放。
+		private static readonly object sRainAudioGate = new object();
+		private static bool sRainFoleyOwned;
+		private static object sRainFoleyBoard;
+		private static readonly Type sLawnAppType = typeof(ModDebugApi).Assembly.GetType("Lawn.LawnApp");
+		private static readonly Type sFoleyType = typeof(ModDebugApi).Assembly.GetType("Sexy.TodLib.FoleyType");
+		private static readonly object sRainFoleyValue = sFoleyType != null ? Enum.Parse(sFoleyType, "FOLEY_RAIN", false) : null;
+		private static readonly FieldInfo sBoardAppField = sBoardT != null ? sBoardT.GetField("mApp", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance) : null;
+		private static readonly FieldInfo sAppSoundSystemField = sLawnAppType != null ? sLawnAppType.GetField("mSoundSystem", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance) : null;
+		private static readonly FieldInfo sAppBoardField = sLawnAppType != null ? sLawnAppType.GetField("mBoard", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance) : null;
+		private static readonly MethodInfo sAppPlayFoley = sLawnAppType != null && sFoleyType != null ? sLawnAppType.GetMethod("PlayFoley", BindingFlags.Public | BindingFlags.Instance, null, new[] { sFoleyType }, null) : null;
+		private static readonly MethodInfo sSoundStopFoley = sAppSoundSystemField != null && sFoleyType != null ? sAppSoundSystemField.FieldType.GetMethod("StopFoley", BindingFlags.Public | BindingFlags.Instance, null, new[] { sFoleyType }, null) : null;
+		private static readonly MethodInfo sSoundIsFoleyPlaying = sAppSoundSystemField != null && sFoleyType != null ? sAppSoundSystemField.FieldType.GetMethod("IsFoleyPlaying", BindingFlags.Public | BindingFlags.Instance, null, new[] { sFoleyType }, null) : null;
+
 		// ===================== 初始化 / 清理 =====================
 		public static void Initialize()
 		{
@@ -492,6 +506,7 @@ namespace MagicEdition.Gameplay
 			if (!sInitialized)
 			{
 				lock (sAuraGate) sAuraSources.Clear();
+				lock (sRainAudioGate) { sRainFoleyOwned = false; sRainFoleyBoard = null; }
 				lock (sFxGate) sSmiteFx.Clear();
 				sConfusionRefCounts.Clear();
 				sStates = new ConditionalWeakTable<object, CasterState>();
@@ -513,6 +528,8 @@ namespace MagicEdition.Gameplay
 					{
 						ModLevelEventApi.ZombieDied += OnZombieDied;
 						ModZombieDamageApi.ZombieTakingDamage += OnZombieTakingDamage;
+						ModLevelEventApi.LevelWon += OnFlagLevelEnded;
+						ModLevelEventApi.LevelLost += OnFlagLevelEnded;
 						sCastInterceptor = SpellInterceptorPipeline.Register(SpellInterceptorStage.PreCast, OnPlantSpellPreCast, 0);
 					}
 					sHooksBound = true;
@@ -547,9 +564,13 @@ namespace MagicEdition.Gameplay
 					ModLevelEventApi.ZombieDied -= OnZombieDied;
 					ModLevelEventApi.ZombieUpdated -= OnZombieUpdated;
 					ModZombieDamageApi.ZombieTakingDamage -= OnZombieTakingDamage;
+					ModLevelEventApi.LevelWon -= OnFlagLevelEnded;
+					ModLevelEventApi.LevelLost -= OnFlagLevelEnded;
 				}
 			}
 			catch { }
+			// 卸载/热重载/整局退出：立刻停掉由本内容启动的雨声，不能等到下一次绘制。
+			StopOwnedRainFoley();
 			sDriveUpdateSubscribed = false;
 			sDriveAnimCount = 0;
 			try { if (sCastInterceptor != null) sCastInterceptor.Dispose(); } catch { }
@@ -2223,6 +2244,76 @@ namespace MagicEdition.Gameplay
 			return list;
 		}
 
+		private static void OnFlagLevelEnded(object sender, ModBoardEventArgs theArgs)
+		{
+			StopOwnedRainFoley();
+		}
+
+		/// <summary>
+		/// 同步原版循环雨声与原版雨幕天气是否处于活动状态。只在边沿启停：多个酸雨/血酸雨施法者共享同一场雨，不重复叠加。
+		/// 原版雷暴/种子雨已在播放时直接复用它的雨声，不额外创建；普通血雾不会触发雨声。
+		/// </summary>
+		private static void SyncRainFoley(object board, bool rainActive)
+		{
+			lock (sRainAudioGate)
+			{
+				try
+				{
+					// Board 已切换/销毁：旧 Board.Dispose 已释放它启动的雨声，只需丢弃本地所有权，避免误停下一关的原版雨声。
+					if (sRainFoleyOwned && !ReferenceEquals(sRainFoleyBoard, board))
+					{
+						object oldApp = sRainFoleyBoard != null && sBoardAppField != null ? sBoardAppField.GetValue(sRainFoleyBoard) : null;
+						bool oldStillCurrent = oldApp != null && sAppBoardField != null && ReferenceEquals(sAppBoardField.GetValue(oldApp), sRainFoleyBoard);
+						if (oldStillCurrent) StopOwnedRainFoleyLocked(oldApp);
+						else { sRainFoleyOwned = false; sRainFoleyBoard = null; }
+					}
+					object app = board != null && sBoardAppField != null ? sBoardAppField.GetValue(board) : null;
+					if (!rainActive)
+					{
+						if (sRainFoleyOwned) StopOwnedRainFoleyLocked(app);
+						return;
+					}
+					if (sRainFoleyOwned || board == null) return;
+					object sound = app != null && sAppSoundSystemField != null ? sAppSoundSystemField.GetValue(app) : null;
+					if (app == null || sound == null || sAppPlayFoley == null || sRainFoleyValue == null) return;
+					// 原版暴雨/种子雨挑战已持有 FOLEY_RAIN：复用原版声音，不另起叠加，也不在天气结束时误停原版循环。
+					if (sSoundIsFoleyPlaying != null && (bool)sSoundIsFoleyPlaying.Invoke(sound, new[] { sRainFoleyValue })) return;
+					sAppPlayFoley.Invoke(app, new[] { sRainFoleyValue });
+					sRainFoleyOwned = true; sRainFoleyBoard = board;
+					SpellLogger.Info("[flag-zombie] 酸雨/血酸雨：开始循环原版雨声 FOLEY_RAIN");
+				}
+				catch (Exception ex) { SpellLogger.Warn("[flag-zombie] rain foley start failed: " + ex.Message); }
+			}
+		}
+
+		private static void StopOwnedRainFoley()
+		{
+			lock (sRainAudioGate)
+			{
+				if (!sRainFoleyOwned) return;
+				try
+				{
+					object oldBoard = sRainFoleyBoard;
+					object app = oldBoard != null && sBoardAppField != null ? sBoardAppField.GetValue(oldBoard) : null;
+					bool stillCurrent = app != null && sAppBoardField != null && ReferenceEquals(sAppBoardField.GetValue(app), oldBoard);
+					if (stillCurrent) StopOwnedRainFoleyLocked(app);
+					else { sRainFoleyOwned = false; sRainFoleyBoard = null; }
+				}
+				catch (Exception ex) { SpellLogger.Warn("[flag-zombie] rain foley stop failed: " + ex.Message); }
+			}
+		}
+
+		private static void StopOwnedRainFoleyLocked(object app)
+		{
+			try
+			{
+				object sound = app != null && sAppSoundSystemField != null ? sAppSoundSystemField.GetValue(app) : null;
+				if (sound != null && sSoundStopFoley != null && sRainFoleyValue != null) sSoundStopFoley.Invoke(sound, new[] { sRainFoleyValue });
+			}
+			finally { sRainFoleyOwned = false; sRainFoleyBoard = null; }
+			SpellLogger.Info("[flag-zombie] 酸雨/血酸雨：停止循环原版雨声 FOLEY_RAIN");
+		}
+
 		private static void DrawFlagWorldCallback(ModDrawContext dc)
 		{
 			try
@@ -2256,6 +2347,7 @@ namespace MagicEdition.Gameplay
 					if (HasStatusSafe(raw, ConfusionStatusId)) DrawConfusionFx(board, raw, tick);
 				}
 				List<AuraSource> auras = GetActiveAuraSnapshot(board, tick);
+				bool rainAudioActive = false;
 				if (auras.Count > 0)
 				{
 					// 三种表现互斥归类：普通酸雨=绿色雨幕；血雾单独=体积雾带（无雨）；
@@ -2270,7 +2362,10 @@ namespace MagicEdition.Gameplay
 					}
 					if (greenAcidRain) DrawVanillaStyleRain(board, tick, false);
 					if (redBloodAcidRain) DrawVanillaStyleRain(board, tick, true);
+					rainAudioActive = greenAcidRain || redBloodAcidRain;
 				}
+				// 与视觉同一归类：酸雨/血酸雨有雨声，普通血雾保持安静；天气消失或施法者死亡后的下一次绘制即停止。
+				SyncRainFoley(board, rainAudioActive);
 				DrawSmiteBeams(board, tick);
 			}
 			catch (Exception ex)
