@@ -95,6 +95,8 @@ namespace MagicEdition.Gameplay
 		private static readonly MethodInfo sReanimSetFrames = sReanimationT != null ? sReanimationT.GetMethod("SetFramesForLayer", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, new[] { typeof(string) }, null) : null;
 		private static readonly MethodInfo sReanimOverrideScale = sReanimationT != null ? sReanimationT.GetMethod("OverrideScale", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, new[] { typeof(float), typeof(float) }, null) : null;
 		private static readonly MethodInfo sBoardGetPosYForRow = sBoardT != null ? sBoardT.GetMethod("GetPosYBasedOnRow", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, new[] { typeof(float), typeof(int) }, null) : null;
+		private static readonly MethodInfo sZombieGetTrackPosition = sZombieT != null
+			? sZombieT.GetMethod("GetTrackPosition", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, new[] { typeof(string).MakeByRefType(), typeof(float).MakeByRefType(), typeof(float).MakeByRefType() }, null) : null;
 		private static readonly FieldInfo sReanimAnimTime = sReanimationT != null ? sReanimationT.GetField("mAnimTime", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic) : null;
 		private static readonly FieldInfo sReanimAnimRate = sReanimationT != null ? sReanimationT.GetField("mAnimRate", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic) : null;
 		private static readonly FieldInfo sReanimLoopType = sReanimationT != null ? sReanimationT.GetField("mLoopType", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic) : null;
@@ -376,10 +378,25 @@ namespace MagicEdition.Gameplay
 		}
 
 		private static float Lerp(float a, float b, float t) { return a + (b - a) * t; }
+		/// <summary>读取僵尸本体重动画轨道在设计像素坐标系中的实际位置（随待机/行走/跳跃姿态变化）。</summary>
+		private static bool TryZombieTrackPosition(object z, string track, out float x, out float y)
+		{
+			x = 0f; y = 0f;
+			try
+			{
+				if (z == null || sZombieGetTrackPosition == null) return false;
+				object[] args = new object[] { track, 0f, 0f };
+				sZombieGetTrackPosition.Invoke(z, args);
+				x = Convert.ToSingle(args[1], CultureInfo.InvariantCulture);
+				y = Convert.ToSingle(args[2], CultureInfo.InvariantCulture);
+				return !float.IsNaN(x) && !float.IsNaN(y) && !float.IsInfinity(x) && !float.IsInfinity(y);
+			}
+			catch { return false; }
+		}
 
 		/// <summary>
 		/// 火爆辣椒同款火苗（REANIM_JALAPENO_FIRE / IMAGE_REANIM_FIRE1..8）局部喷射：
-		/// 从施法僵尸嘴前发源，只覆盖前方最多2格内的喷射目标，近口小而窄、远端大而散并落回地面，形成锥形火舌。
+		/// 从施法僵尸躯干中线实际轨道位置（接近嘴部/胸口）发源，只覆盖前方最多2格内的喷射目标，近身小而窄、远端大而散并落回地面，形成锥形火舌。
 		/// 每组复用原版 anim_flame 逐帧动画、不同缩放/镜像/相位，REANIM_PLAY_ONCE_FULL_LAST_FRAME 播放结束自动死亡，不占整行且无需额外清理表。
 		/// </summary>
 		private static void SpawnLocalizedSprayFire(object board, object z, object app, int row)
@@ -389,13 +406,16 @@ namespace MagicEdition.Gameplay
 				if (board == null || z == null || app == null || sAddReanimation == null || sJalapenoFire == null || sReanimSetFrames == null) return;
 				float cw = CellWidth(board, row);
 				float zx = GetF(z, sPosX, 0f);
-				float mouthX = zx - 16f, mouthY = GetF(z, sPosY, 0f) - 30f;
-				float sx, sy, sw, sh;
-				if (ModVisualBoundsApi.TryGetEntityBounds(board, z, out sx, out sy, out sw, out sh))
+				// 出火点取自身重动画躯干轨道的实际设计坐标：随待机/行走姿态变化，且不会被长撑杆/背部物体把视觉包围盒带偏。
+				float originX = zx, originY = GetF(z, sPosY, 0f) - 30f;
+				float trackX, trackY;
+				if (TryZombieTrackPosition(z, "zombie_polevaulter_body1", out trackX, out trackY))
 				{
-					// 视觉包围盒是逻辑虚拟屏坐标，原版 AddReanimation 使用设计像素坐标，转换后再取偏向左侧的口部位置。
-					mouthX = ModNativeWorldApi.ScreenToDesignX(board, sx + sw * 0.16f);
-					mouthY = ModNativeWorldApi.ScreenToDesignY(board, sy + sh * 0.38f);
+					originX = trackX; originY = trackY;
+				}
+				else if (TryZombieTrackPosition(z, "anim_head1", out trackX, out trackY))
+				{
+					originX = trackX; originY = trackY;
 				}
 				// 依据实际可喷到的植物决定射程终点；没有目标时回退到前方2格，绝不延伸到整行。
 				float targetLeft = zx - SprayRangeCells * cw;
@@ -413,19 +433,19 @@ namespace MagicEdition.Gameplay
 				catch { }
 				float targetX = targetLeft + cw * 0.10f;
 				float minTravel = cw * 0.45f, maxTravel = SprayRangeCells * cw + cw * 0.30f;
-				if (mouthX - targetX < minTravel) targetX = mouthX - minTravel;
-				if (mouthX - targetX > maxTravel) targetX = mouthX - maxTravel;
-				float rowBaseY = mouthY + 28f;
-				try { if (sBoardGetPosYForRow != null) rowBaseY = Convert.ToSingle(sBoardGetPosYForRow.Invoke(board, new object[] { mouthX, row }), CultureInfo.InvariantCulture) - 10f; } catch { }
+				if (originX - targetX < minTravel) targetX = originX - minTravel;
+				if (originX - targetX > maxTravel) targetX = originX - maxTravel;
+				float rowBaseY = originY + 28f;
+				try { if (sBoardGetPosYForRow != null) rowBaseY = Convert.ToSingle(sBoardGetPosYForRow.Invoke(board, new object[] { originX, row }), CultureInfo.InvariantCulture) - 10f; } catch { }
 				int renderOrder = 307000 + row * 10000 + 1; // Board.MakeRenderOrder(RENDER_LAYER_PARTICLE,row,1)
 				const int copies = 5;
 				for (int i = 0; i < copies; i++)
 				{
 					float t = copies <= 1 ? 1f : i / (float)(copies - 1);
-					// 锥形：靠近嘴部的小火舌贴着嘴，越飞向目标越大并稍向上下张开；落点回到植物根部高度。
-					float x = Lerp(mouthX - cw * 0.06f, targetX, t);
+					// 锥形：小火舌贴住身体中线/嘴部起点，越飞向目标越大并稍向上下张开；落点回到植物根部高度。
+					float x = Lerp(originX - cw * 0.06f, targetX, t);
 					float lane = (i == 0 || i == 3) ? 1f : ((i == 1 || i == 4) ? -1f : 0.25f);
-					float y = Lerp(mouthY, rowBaseY, t) + lane * (4f + 15f * t);
+					float y = Lerp(originY, rowBaseY, t) + lane * (4f + 15f * t);
 					float size = 0.50f + 0.43f * t;
 					float mirror = (i & 1) == 0 ? 1f : -1f;
 					float rate = 12.5f + (i % 3) * 1.2f;
