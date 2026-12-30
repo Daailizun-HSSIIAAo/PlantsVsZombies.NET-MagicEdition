@@ -102,6 +102,57 @@ namespace MagicEdition.Gameplay
 			bool p2 = ReadInt(pcenter, "mPlantHealth") == 903 && ReadInt(pdiag, "mPlantHealth") == 950 && MagicPoleVaultZombieContent.EffectsOf(pboard).Plagues.ContainsKey(pfar);
 			MagicSelfTest.Check("PV10 绝望瘟疫：1s扣5%当前血、八向感染；2s时首感染者扣5%且新感染者递归传给更远植物，未到1s不提前伤害", p1 && p2);
 			MagicPoleVaultZombieContent.RollPercent = n => System.Random.Shared.Next(n);
+
+			// 喷火特化：首次翻越前/腾空中/精英1二跳武装阶段不得喷火；仅全部翻越完成进入 POST_VAULT 后可喷。
+			object gb = MagicSelfTest.NewBoard(0);
+			object gz = MagicSelfTest.AddZombie(gb, 500, 2, 400f, 200f, 5201);
+			FieldInfo gPhase = FindField(gz.GetType(), "mZombiePhase");
+			object Phase(string name) { return Enum.Parse(gPhase.FieldType, name); }
+			MagicPoleVaultZombieContent.PoleState gst = MagicPoleVaultZombieContent.StateOf(gz);
+			gst.HasSpray = true; gst.VaultCount = 0; gPhase.SetValue(gz, Phase("PHASE_POLEVAULTER_PRE_VAULT"));
+			bool gPre0 = !MagicPoleVaultZombieContent.CanSprayNow(gz, gst);
+			gst.VaultCount = 1; gPhase.SetValue(gz, Phase("PHASE_POLEVAULTER_PRE_VAULT"));
+			bool gArmed = !MagicPoleVaultZombieContent.CanSprayNow(gz, gst); // 精英1首跳后重新武装的二跳阶段
+			gPhase.SetValue(gz, Phase("PHASE_POLEVAULTER_IN_VAULT"));
+			bool gInAir = !MagicPoleVaultZombieContent.CanSprayNow(gz, gst);
+			gPhase.SetValue(gz, Phase("PHASE_POLEVAULTER_POST_VAULT"));
+			bool gPost = MagicPoleVaultZombieContent.CanSprayNow(gz, gst);
+			gst.HasSpray = false;
+			bool gNoSpell = !MagicPoleVaultZombieContent.CanSprayNow(gz, gst);
+			gst.HasSpray = true; gst.VaultCount = 0;
+			bool gPostNoVault = !MagicPoleVaultZombieContent.CanSprayNow(gz, gst);
+			MagicSelfTest.Check("PV11 喷火门槛：未翻越/首次翻越前/精英1二跳武装PRE/腾空IN均不可喷；仅完成翻越且POST_VAULT可喷；无喷火法术或未完成翻越时POST也不可喷",
+				gPre0 && gArmed && gInAir && gPost && gNoSpell && gPostNoVault);
+
+			// 站立喷火：进入姿态后宿主锁定行走位移（含 _ground 轨道路径），退出后解除并恢复位移；动画/移动由宿主 UpdateZombieWalking 实际执行。
+			BindingFlags gFlags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+			FieldInfo gStand = FindField(gz.GetType(), "mModStandStill");
+			FieldInfo gVel = FindField(gz.GetType(), "mVelX");
+			FieldInfo gPos = FindField(gz.GetType(), "mPosX");
+			FieldInfo gApp = FindField(gz.GetType(), "mApp");
+			gApp.SetValue(gz, FindField(gb.GetType(), "mApp").GetValue(gb));
+			FindField(gz.GetType(), "mZombieType").SetValue(gz, Enum.Parse(FindField(gz.GetType(), "mZombieType").FieldType, "ZOMBIE_POLEVAULTER"));
+			FindField(gz.GetType(), "mZombieHeight").SetValue(gz, Enum.Parse(FindField(gz.GetType(), "mZombieHeight").FieldType, "HEIGHT_ZOMBIE_NORMAL"));
+			FindField(gz.GetType(), "mFrame").SetValue(gz, 0);
+			FindField(gz.GetType(), "mHasGroundTrack").SetValue(gz, false);
+			FindField(gz.GetType(), "mIsEating").SetValue(gz, false);
+			gPhase.SetValue(gz, Phase("PHASE_POLEVAULTER_POST_VAULT"));
+			MethodInfo gWalk = gz.GetType().GetMethod("UpdateZombieWalking", gFlags);
+			MethodInfo gEnter = typeof(MagicPoleVaultZombieContent).GetMethod("EnterSprayStance", BindingFlags.Static | BindingFlags.NonPublic);
+			MethodInfo gExit = typeof(MagicPoleVaultZombieContent).GetMethod("ExitSprayStance", BindingFlags.Static | BindingFlags.NonPublic);
+			gst.HasSpray = true; gst.VaultCount = 1; gst.SprayStanding = false; gStand.SetValue(gz, false);
+			gPos.SetValue(gz, 400f); gVel.SetValue(gz, 3f); gWalk.Invoke(gz, null);
+			float gWalkFree = (float)gPos.GetValue(gz);
+			gPos.SetValue(gz, 400f); gVel.SetValue(gz, 3f); gEnter.Invoke(null, new object[] { gz, gst });
+			bool gEntered = gst.SprayStanding && (bool)gStand.GetValue(gz) && Math.Abs((float)gVel.GetValue(gz)) < 0.0001f;
+			gWalk.Invoke(gz, null);
+			float gHeld = (float)gPos.GetValue(gz);
+			gExit.Invoke(null, new object[] { gz, gst });
+			bool gExited = !gst.SprayStanding && !(bool)gStand.GetValue(gz);
+			gPos.SetValue(gz, 400f); gVel.SetValue(gz, 3f); gWalk.Invoke(gz, null);
+			float gResumed = (float)gPos.GetValue(gz);
+			MagicSelfTest.Check("PV12 站定喷火：进入姿态清速度并锁定宿主行走，_ground/mVelX 路径位置不变；退出解除锁定并恢复移动（[t=" + gWalkFree.ToString("F1") + ", held=" + gHeld.ToString("F1") + ", resumed=" + gResumed.ToString("F1") + "]）",
+				gWalkFree < 399.9f && gEntered && Math.Abs(gHeld - 400f) < 0.0001f && gExited && gResumed < 399.9f);
 		}
 	}
 }

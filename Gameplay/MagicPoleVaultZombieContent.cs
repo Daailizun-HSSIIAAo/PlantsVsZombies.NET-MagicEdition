@@ -68,7 +68,13 @@ namespace MagicEdition.Gameplay
 			sBodyHealth = ZField("mBodyHealth"), sBodyMax = ZField("mBodyMaxHealth"), sDead = ZField("mDead"),
 			sCompleted = ZField("mModPoleVaultCompletedCount"), sLastPlant = ZField("mModLastPoleVaultedPlant"),
 			sExtraRemain = ZField("mModExtraPoleVaultsRemaining"), sBiteMul = ZField("mModBiteRateMultiplier"),
-			sPhase = ZField("mZombiePhase"), sHeight = ZField("mZombieHeight");
+			sPhase = ZField("mZombiePhase"), sHeight = ZField("mZombieHeight"),
+			sVelX = ZField("mVelX"), sIsEating = ZField("mIsEating"), sStandStill = ZField("mModStandStill");
+		private static readonly object sPostVaultPhase = sPhase != null && sPhase.FieldType.IsEnum
+			? Enum.Parse(sPhase.FieldType, "PHASE_POLEVAULTER_POST_VAULT") : null;
+		private static readonly object sReanimLoop = Enum.Parse(typeof(ReanimLoopType), "REANIM_LOOP");
+		private static readonly MethodInfo sPlayZombieReanim = sZombieT != null
+			? sZombieT.GetMethod("PlayZombieReanim", BindingFlags.Instance | BindingFlags.Public, null, new[] { typeof(string).MakeByRefType(), typeof(ReanimLoopType), typeof(byte), typeof(float) }, null) : null;
 		private static readonly MethodInfo sArmExtra = sZombieT.GetMethod("ModArmExtraPoleVault", BindingFlags.Instance | BindingFlags.Public);
 		private static readonly MethodInfo sFindPlantTarget = sZombieT.GetMethod("FindPlantTarget", BindingFlags.Instance | BindingFlags.Public);
 		private static readonly object sAttackChew = Enum.Parse(sZombieT.GetNestedType("ZombieAttackType", BindingFlags.Public | BindingFlags.NonPublic), "ATTACKTYPE_CHEW");
@@ -132,6 +138,7 @@ namespace MagicEdition.Gameplay
 			public int Role; public int HostObserved; public int VaultCount;
 			public bool FlagsSynced, HasArson, HasSpray, HasTongdiao, HasDuidiao, HasFeiyue, HasPlague, HasPoisonBurst, HasChuansuo, HasIgnite;
 			public bool FeiyueApplied, FeiyuePending, DuidiaoUsed, TongdiaoUsed, SelfPlagueStarted, PoisonBurstDone;
+			public bool SprayStanding;
 			public int NextSprayTick, SelfPlagueNextTick, SelfPlagueSeconds;
 			public BoardEffects BoardRt;
 		}
@@ -302,6 +309,8 @@ namespace MagicEdition.Gameplay
 			object board = ctx != null ? ctx.TheBoard : null; object z = RawZombie(ctx);
 			if (board == null || z == null || ModWaveApi.IsNonGameplayZombie(z)) return;
 			PoleState st = StateOf(z); st.HasSpray = true;
+			// 默认施法槽的周期脉冲与 Behavior 共用同一门槛：首次翻越前、腾空中、精英1二跳武装阶段都不得喷火。
+			if (!CanSprayNow(z, st)) return;
 			int now = Now(board);
 			if (now < st.NextSprayTick) return;
 			List<object> targets = SprayTargets(board, z);
@@ -309,6 +318,43 @@ namespace MagicEdition.Gameplay
 			st.NextSprayTick = now + SprayIntervalTicks;
 			foreach (object plant in targets) { if (PlantAlive(plant)) ModPlantDamageApi.Damage(plant, SprayDamage, ModPlantDamageKind.Special, z); }
 			PlaySprayFx(board, z);
+		}
+		/// <summary>喷火资格：已持有喷火、至少成功完成一次翻越，且已结束全部翻越（POST_VAULT）。
+		/// 精英1首次落地后会立刻被宿主重新武装为 PRE_VAULT，因此二跳前/二跳中也不会喷火。</summary>
+		internal static bool CanSprayNow(object z, PoleState st)
+		{
+			if (z == null || st == null || !st.HasSpray || st.VaultCount < 1) return false;
+			object phase = GetZ(z, sPhase);
+			return phase != null && sPostVaultPhase != null && phase.Equals(sPostVaultPhase);
+		}
+		/// <summary>进入站定喷火：锁定行走位移、清掉进食、切待机动画并保持 mVelX=0。只在开始喷火时切一次动画。</summary>
+		private static void EnterSprayStance(object z, PoleState st)
+		{
+			SetZ(z, sStandStill, true);
+			SetZ(z, sVelX, 0f);
+			if (st == null || st.SprayStanding) return;
+			st.SprayStanding = true;
+			if (GetB(z, sIsEating, false)) StopEatingNative(z);
+			try
+			{
+				if (sPlayZombieReanim != null)
+				{
+					object[] args = new object[] { "anim_idle", sReanimLoop, (byte)20, 0f };
+					sPlayZombieReanim.Invoke(z, args);
+				}
+			}
+			catch { }
+			SetZ(z, sVelX, 0f);
+		}
+		/// <summary>退出站定喷火：解除行走锁定并恢复行走动画（若宿主已切到别的阶段则尊重宿主动画）。</summary>
+		private static void ExitSprayStance(object z, PoleState st)
+		{
+			if (st == null || !st.SprayStanding) return;
+			st.SprayStanding = false;
+			SetZ(z, sStandStill, false);
+			object phase = GetZ(z, sPhase);
+			if (phase == null || sPostVaultPhase == null || !phase.Equals(sPostVaultPhase)) return;
+			try { if (sStartWalkAnim != null) sStartWalkAnim.Invoke(z, new object[] { (byte)20 }); } catch { }
 		}
 		internal static void PlaySprayFx(object board, object z)
 		{
@@ -796,24 +842,25 @@ namespace MagicEdition.Gameplay
 				// 2) 纵火：自身火焚。周期脉冲由默认施法槽每20tick调用，Behavior再兜底保证首帧立刻生效。
 				if (st.HasArson) ApplyBrand(z);
 
-				// 3) 喷火：仅在已翻越后且前方2格有植物时原地停下，每150tick伤害结算由SprayPulse执行。
-				if (st.HasSpray && st.VaultCount >= 1)
+				// 3) 喷火：完成全部翻越并处于POST_VAULT后，前方2格有植物才站定喷火；每150tick结算伤害。
+				//    PRE_VAULT（首跳前/精英1二跳武装）与IN_VAULT（腾空中）一律不喷，也不锁定移动。
+				List<object> sprayTargets = CanSprayNow(z, st) ? SprayTargets(board, z) : null;
+				if (sprayTargets != null && sprayTargets.Count > 0)
 				{
-					List<object> targets = SprayTargets(board, z);
-					if (targets.Count > 0)
+					SetZ(z, sBiteMul, 1f); // 站定喷火而不是继续啃咬。
+					EnterSprayStance(z, st);
+					if (now >= st.NextSprayTick || st.NextSprayTick == 0)
 					{
-						SetZ(z, sBiteMul, 1f); // 站定喷火而不是继续啃咬；保留法术结束后的本体倍率需恢复，见finally逻辑。
-						SetZ(z, sZombieT.GetField("mVelX"), 0f);
-						if (GetB(z, sZombieT.GetField("mIsEating"), false)) { StopEatingNative(z); try { if (sStartWalkAnim != null) sStartWalkAnim.Invoke(z, new object[] { (byte)20 }); } catch { } SetZ(z, sZombieT.GetField("mVelX"), 0f); }
-						if (now >= st.NextSprayTick || st.NextSprayTick == 0)
-						{
-							// 不依赖默认施法槽的相位：Behavior直接执行同一套150tick喷火，槽位仍提供持有/星级/持久化。
-							st.NextSprayTick = now + SprayIntervalTicks;
-							foreach (object plant in targets) { if (PlantAlive(plant)) ModPlantDamageApi.Damage(plant, SprayDamage, ModPlantDamageKind.Special, z); }
-							PlaySprayFx(board, z);
-						}
+						// 不依赖默认施法槽的相位：Behavior直接执行同一套150tick喷火，槽位仍提供持有/星级/持久化。
+						st.NextSprayTick = now + SprayIntervalTicks;
+						foreach (object plant in sprayTargets) { if (PlantAlive(plant)) ModPlantDamageApi.Damage(plant, SprayDamage, ModPlantDamageKind.Special, z); }
+						PlaySprayFx(board, z);
 					}
-					else if (role != 3) SetZ(z, sBiteMul, VaultBiteMultiplier);
+				}
+				else
+				{
+					ExitSprayStance(z, st);
+					if (st.VaultCount >= 1 && role != 3) SetZ(z, sBiteMul, VaultBiteMultiplier);
 				}
 
 				// 4) 入场飞跃：等精英随机抽签/读档恢复完成后在首个OnUpdate执行；若同调已抽到则一起给全场。
@@ -829,9 +876,6 @@ namespace MagicEdition.Gameplay
 				// 6) 绝望瘟疫：自身也立即感染，同一套每秒公式/八向传播由全局tick处理。
 				if (st.HasPlague) StartSelfPlague(z);
 			}
-
-			private bool mSprayRestoreHandled;
-			public void ResetTransient() { mSprayRestoreHandled = false; }
 
 			private static void SyncFlags(object board, object z, PoleState st)
 			{
