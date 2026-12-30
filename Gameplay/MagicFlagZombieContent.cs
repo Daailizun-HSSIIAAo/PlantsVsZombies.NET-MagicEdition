@@ -2360,6 +2360,8 @@ namespace MagicEdition.Gameplay
 						if (aura.AcidExpireTick > tick) greenAcidRain = true;
 						if (aura.BloodExpireTick > tick) DrawBloodMistRow(board, aura.Caster, tick);
 					}
+					// 下雨时整屏压暗：先铺低透明度阴沉色调，再在其上绘制雨幕，让雨丝保持明亮、世界明显暗沉。
+					if (greenAcidRain || redBloodAcidRain) DrawRainOvercast(tick, greenAcidRain, redBloodAcidRain);
 					if (greenAcidRain) DrawVanillaStyleRain(board, tick, false);
 					if (redBloodAcidRain) DrawVanillaStyleRain(board, tick, true);
 					rainAudioActive = greenAcidRain || redBloodAcidRain;
@@ -2732,6 +2734,39 @@ namespace MagicEdition.Gameplay
 			int py = (int)Math.Round(y + 2f);
 			ModDrawApi.DrawLine(cx - 5, py - 4, cx + 5, py + 4, 1, new SexyColor(255, 224, 150, 210));
 			ModDrawApi.DrawLine(cx + 5, py - 4, cx - 5, py + 4, 1, new SexyColor(255, 224, 150, 210));
+		}
+
+		/// <summary>
+		/// 雨天阴沉滤镜：不替换原图，只在整个逻辑屏幕上叠一层低透明度冷/暗色遮罩，压暗草坪与角色并降低色彩明度。
+		/// 酸雨偏冷青灰，血酸雨偏暗酒红；极缓慢的云层呼吸让压抑感不呆板。血雾单独出现时不调用（雾天不压暗）。
+		/// </summary>
+		private static void DrawRainOvercast(int tick, bool greenAcidRain, bool redBloodAcidRain)
+		{
+			int width = ModDrawApi.ScreenWidth, height = ModDrawApi.ScreenHeight;
+			if (width <= 0) width = 800;
+			if (height <= 0) height = 480;
+			// 两层不同频率的缓慢起伏模拟雨云厚度变化，幅度小，不会闪烁；雨幕绘制在其后所以仍清晰可读。
+			float cloud = 0.955f + 0.045f * (float)(Math.Sin(tick * 0.043f) * 0.68f + Math.Sin(tick * 0.019f + 1.3f) * 0.32f);
+			int r, g, b;
+			float baseAlpha;
+			if (redBloodAcidRain && !greenAcidRain)
+			{
+				// 血酸雨：暗酒红/紫褐阴云，带不安与压迫感。
+				r = 68; g = 6; b = 22; baseAlpha = 86f;
+			}
+			else if (greenAcidRain && !redBloodAcidRain)
+			{
+				// 酸雨：冷青灰阴空，压暗暖色草坪并保持酸性冷调。
+				r = 16; g = 32; b = 42; baseAlpha = 82f;
+			}
+			else
+			{
+				// 不同施法者同时带来酸雨与血酸雨：暗紫褐混合阴云。
+				r = 46; g = 14; b = 28; baseAlpha = 82f;
+			}
+			int alpha = (int)Math.Round(baseAlpha * cloud);
+			if (alpha <= 0) return;
+			ModDrawApi.FillRect(0, 0, width, height, new SexyColor(r, g, b, Math.Max(0, Math.Min(255, alpha))));
 		}
 
 		/// <summary>
