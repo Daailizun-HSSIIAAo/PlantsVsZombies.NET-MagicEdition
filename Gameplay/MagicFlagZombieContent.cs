@@ -2705,10 +2705,11 @@ namespace MagicEdition.Gameplay
 			{
 				int count = layer == 0 ? 8 : (layer == 1 ? 10 : 8);
 				float widthBase = unit * (layer == 0 ? 2.9f : (layer == 1 ? 2.35f : 1.7f));
-				float alphaBase = layer == 0 ? 86f : (layer == 1 ? 70f : 42f);
-				int r = layer == 0 ? 156 : (layer == 1 ? 238 : 255);
-				int g = layer == 0 ? 18 : (layer == 1 ? 34 : 138);
-				int b = layer == 0 ? 48 : (layer == 1 ? 62 : 156);
+				// 血雾需在草坪/泥地上清晰可辨：比早期版本显著提高每层浓度与红色饱和度，同时保留局部空隙与柔软边缘，不做成实心红墙。
+				float alphaBase = layer == 0 ? 152f : (layer == 1 ? 124f : 76f);
+				int r = layer == 0 ? 174 : (layer == 1 ? 250 : 255);
+				int g = layer == 0 ? 14 : (layer == 1 ? 30 : 140);
+				int b = layer == 0 ? 46 : (layer == 1 ? 60 : 158);
 				for (int i = 0; i < count; i++)
 				{
 					float norm = (i + 0.5f) / count;
